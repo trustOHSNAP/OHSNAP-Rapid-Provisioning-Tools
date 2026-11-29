@@ -159,7 +159,7 @@ SHA256_READ_CHUNK_SIZE =     1024 * 1024 # read a file in chunks of 1MB when com
 # Persistent
 gConfig = dict()
 gLatestOpenBsdStableVersion = None
-gVerboseLogs = True
+gVerboseLogs = False # set from the -v/--verbosity argument in OortInit()
 gCsvCache = dict()
 gBoardmap = None
 gHostMap = None
@@ -552,6 +552,10 @@ def OortInit(argParser: OortArgs):
     assert not platform.system() == 'Windows', "OORT is unsafe to run on Windows"
 
     assertNotRootUser()
+
+    # Apply the requested log verbosity before anything else can log
+    global gVerboseLogs
+    gVerboseLogs = (argParser.get('verbosity') or 0) >= 2
 
     # Identify what OS we are running on and initialize the OS-specific layer
     machdepInit()

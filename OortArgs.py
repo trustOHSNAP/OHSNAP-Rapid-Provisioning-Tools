@@ -53,7 +53,7 @@ class OortArgParser:
         if programDescription is not None:
             self.description = programDescription
         self.parser = argparse.ArgumentParser(description=self.description)
-        self.parser.add_argument("-v", "--verbosity", type=int, choices=[0, 1, 2], help="increase output verbosity")
+        self.parser.add_argument("-v", "--verbosity", type=int, choices=[0, 1, 2], default=1, help="output verbosity: 1 = normal progress output (default), 2 = also print debug output (0 is currently the same as 1)")
         self.parser.add_argument("-c", "--config-dir", type=pathlib.Path, help="path to oort-config (configuration files) directory")
         self.parser.add_argument("-b", "--build-dir", type=pathlib.Path, help="path to oort-build (build products) directory")
         

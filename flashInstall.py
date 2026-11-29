@@ -145,7 +145,7 @@ def runCommand(cmd: list, destructive=True, superuser=False):
         
     cmdString = ' '.join(cmd)
     if not destructive or confirmCommand(commandPromptSymbol + ' ' + cmdString):
-        debug("Executing command:  %s %s" % (commandPromptSymbol, cmdString))
+        print("Executing command:  %s %s" % (commandPromptSymbol, cmdString))
         if superuser:
             exitCode = machdep_run_command_as_superuser(cmd)
         else:
