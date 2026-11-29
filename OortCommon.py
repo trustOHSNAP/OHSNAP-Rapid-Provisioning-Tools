@@ -282,12 +282,12 @@ def openBSDVersion(hostdef):
         pattern = re.compile(r"\d{2,3}")
         try:
             with open(OPENBSD_VERSION_FILENAME) as f:
-                releaseText = f.read()
-        except:
-            error("Can't read OpenBSD version file '%s': %s" % (OPENBSD_VERSION_FILENAME, sys.exc_info()))
+                releaseText = f.read().strip() # tolerate a trailing newline from any editor
+        except OSError as e:
+            error("Can't read OpenBSD version file '%s': %s" % (OPENBSD_VERSION_FILENAME, e))
 
         if not len(releaseText) == 2 or pattern.fullmatch(releaseText) == None:
-            error("OpenBSD version file '%s' must be in NN format" % OPENBSD_VERSION_FILENAME)
+            error("OpenBSD version file '%s' must contain a two-digit release number such as 79 (found %r)" % (OPENBSD_VERSION_FILENAME, releaseText))
         gLatestOpenBsdStableVersion = releaseText
     
     # 'Stable' OS flavor uses last released version number
@@ -356,6 +356,8 @@ def getBoardConfiguration(boardname):
 
             gBoardmap[boardName] = boardEntry
 
+    if boardname not in gBoardmap:
+        error("Board '%s' is not defined in '%s' (known boards: %s)" % (boardname, BOARDMAP_FILENAME, ", ".join(sorted(gBoardmap)) or "none"))
     return gBoardmap[boardname]
 
 
