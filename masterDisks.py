@@ -34,18 +34,25 @@ from createSiteFiles import generateSitePackage, autoinstallConfigurationRootPat
 
 # STANDARD LIBRARIES
 import base64
+import http.client
+import io
 from pathlib import Path
-import requests
-from requests.compat import urljoin
+from urllib.parse import urljoin
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 
 
 # EXTERNAL LIBRARIES
-import pycurl
+# PycURL is preferred for downloads but optional: hosts without it fall back
+# to a urllib implementation (see downloadResumableUrlWithUrllib()).
+try:
+    import pycurl
+except ImportError:
+    pycurl = None
 
 
 #
@@ -67,7 +74,7 @@ BUILDINFO_FILENAME =        "BUILDINFO"
 INSTALL_IMAGE_BASENAME =    'miniroot'
 INSTALL_IMAGE_EXTENSION =   '.img'
 
-USES_PYCURL = True
+USES_PYCURL = pycurl is not None
 
 SET_PACKAGE_DIR_LISTING_FILENAME = "index.txt"
 
@@ -93,6 +100,7 @@ SET_PACKAGE_OPTIONAL_NAMES = [
 # HTTP response codes
 HTTP_OK = 200
 HTTP_PARTIAL_CONTENT = 206
+HTTP_NOT_FOUND = 404
 HTTP_CONTINUABLE_RESPONSE_CODES = [
     HTTP_OK,
     HTTP_PARTIAL_CONTENT
@@ -304,14 +312,54 @@ def bootloaderPackagesInfoForHost(hostdef):
     return bootloaderPackagesInfo
 
 
+# Download a small file completely, replacing destPath only on success.
 def downloadUrl(url, destPath):
     debug("[download] %s -> %s" % (url, destPath))
-    
-    with open(destPath, "wb") as destFile:
-        with urllib.request.urlopen(url) as response:
-            shutil.copyfileobj(response, destFile)
 
-    # XXX NEED TO ABORT FOR FAILED DOWNLOADS
+    body = io.BytesIO()
+    try:
+        with urllib.request.urlopen(url) as response:
+            shutil.copyfileobj(response, body)
+            announcedLength = response.headers.get("Content-Length")
+            isChunked = (response.headers.get("Transfer-Encoding") or "").lower() == "chunked"
+    except urllib.error.HTTPError as e:
+        error("Can't download %s: HTTP %i %s" % (url, e.code, e.reason))
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        error("Can't download %s: %s" % (url, e))
+    # A server that closes the connection early sends less than it announced.
+    # As in http.client, a length that is not a non-negative number, or one
+    # sent with a chunked body, is unknown
+    try:
+        announcedLength = None if isChunked else int(announcedLength)
+    except (TypeError, ValueError):
+        announcedLength = None
+    receivedLength = len(body.getvalue())
+    if announcedLength is not None and announcedLength >= 0 and receivedLength != announcedLength:
+        error("Can't download %s: received %i of %i bytes" % (url, receivedLength, announcedLength))
+    # An error writing the local file stops the run as such, not as the mirror's failure
+    try:
+        with open(destPath + ".part", "wb") as destFile:
+            destFile.write(body.getvalue())
+        os.replace(destPath + ".part", destPath)
+    except OSError as e:
+        error("Can't write '%s': %s" % (destPath, e))
+
+
+# Return the size in bytes of a remote file per its Content-Length header (0 if unknown), or None if the mirror doesn't have the file.
+def remoteContentLength(url):
+    request = urllib.request.Request(url, method="HEAD")
+    try:
+        with urllib.request.urlopen(request) as response:
+            try:
+                return max(int(response.headers.get("Content-Length") or 0), 0)
+            except ValueError:
+                return 0
+    except urllib.error.HTTPError as e:
+        if e.code == HTTP_NOT_FOUND:
+            return None
+        error("Can't query %s: HTTP %i %s" % (url, e.code, e.reason))
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        error("Can't query %s: %s" % (url, e))
     
 
 def callbackDownloadProgress(finalSize, currentSize, ignore1, ignore2):
@@ -328,6 +376,70 @@ def isDownloadRequired(filename, kind):
         if filename in SET_PACKAGE_OPTIONAL_NAMES:
             required = False
     return required
+
+
+# Resumable download for hosts without PycURL.
+# Resumes with an HTTP Range request when a partial file exists and the
+# server honors it (206); if the server ignores the Range (200) the file
+# is rewritten from scratch. Returns False if the request or the transfer
+# fails, True otherwise; a body shorter than its Content-Length (the server
+# closing early) is not detected here and is left to the SHA256 check in
+# downloadResumableUrlIfNeeded(). An error writing the local file stops the run.
+def downloadResumableUrlWithUrllib(url, destPath):
+    resumeFrom = os.path.getsize(destPath) if os.path.exists(destPath) else 0
+    request = urllib.request.Request(url)
+    if resumeFrom > 0:
+        request.add_header("Range", "bytes=%i-" % resumeFrom)
+
+    try:
+        with urllib.request.urlopen(request) as response:
+            if response.status == HTTP_PARTIAL_CONTENT:
+                mode = "ab"
+                done = resumeFrom
+            elif response.status == HTTP_OK:
+                mode = "wb"
+                done = 0
+            else:
+                print("Failed to download %s; got HTTP response code %i" % (url, response.status))
+                return False
+            # A length that is not a number only leaves the progress display without a total
+            try:
+                total = done + int(response.headers.get("Content-Length") or 0)
+            except ValueError:
+                total = done
+            # An error reading the response is the mirror's failure; an error
+            # writing the local file stops the run
+            readError = None
+            try:
+                with open(destPath, mode) as destFile:
+                    while True:
+                        try:
+                            chunk = response.read(SHA256_READ_CHUNK_SIZE)
+                        except (http.client.HTTPException, OSError) as e:
+                            readError = e
+                            break
+                        if not chunk:
+                            break
+                        destFile.write(chunk)
+                        done += len(chunk)
+                        callbackDownloadProgress(total, done, 0, 0)
+            except OSError as e:
+                error("Can't write '%s': %s" % (destPath, e))
+            if readError is not None:
+                raise readError
+    except urllib.error.HTTPError as e:
+        print("Failed to download %s; got HTTP response code %i" % (url, e.code))
+        if os.path.exists(destPath) and os.path.getsize(destPath) == 0:
+            os.remove(destPath)
+        return False
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        print("Failed to download %s: %s" % (url, e))
+        if os.path.exists(destPath) and os.path.getsize(destPath) == 0:
+            os.remove(destPath)
+        return False
+
+    print("") # newline after the progress callback's carriage returns
+    return True
 
 
 # 'kind' is an underscore-separated parameter combining the file's intended "usage"
@@ -369,8 +481,7 @@ def downloadResumableUrl(url, destPath, kind):
         else:
             downloadSucceeded = True
     else:
-        error("No non-pycurl implementation yet!")
-        downloadSucceeded = False
+        downloadSucceeded = downloadResumableUrlWithUrllib(url, destPath)
 
     if not downloadSucceeded:
         remoteFilename = os.path.basename(urllib.parse.urlsplit(url).path)
@@ -397,11 +508,15 @@ def downloadResumableUrlIfNeeded(url, destPath, kind):
     if not destPath in gVerifiedDownloads:
         if os.path.isfile(destPath):
             # First compare local file size to remote file size
-            remoteSize = int(requests.head(url).headers.get('content-length', 0))
+            remoteSize = remoteContentLength(url)
             localSize = os.path.getsize(destPath)
-            debug("localSize = %i, remoteSize = %i" % (localSize, remoteSize))
+            debug("localSize = %i, remoteSize = %s" % (localSize, remoteSize))
+            # If the mirror doesn't have the file, the download attempt reports it
+            # as a missing optional or required file
+            if remoteSize is None:
+                downloadSucceeded = downloadResumableUrl(url, destPath, kind)
             # If local file is smaller, resume download
-            if localSize < remoteSize:
+            elif localSize < remoteSize:
                 print("resuming download (%s -> %s) at %i of %i bytes" % (url, destPath, localSize, remoteSize))
                 downloadSucceeded = downloadResumableUrl(url, destPath, kind)
             # If local file is larger, automatically do a full redownload
