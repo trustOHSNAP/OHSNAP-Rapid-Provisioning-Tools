@@ -28,8 +28,8 @@ OORT provides tools to perform the following tasks:
 
 ## Prerequisites
 
-- Python 3.9.10 or newer
-- [PycURL](https://pypi.org/project/pycurl/) 7.45 or newer
+- Python 3.9.10 or newer (standard library only)
+- (optional) [PycURL](https://pypi.org/project/pycurl/) 7.45 or newer for improved download handling
 - A host system running a supported OS:
     - macOS (tested on Catalina)
     - OpenBSD (tested on 7.1)
