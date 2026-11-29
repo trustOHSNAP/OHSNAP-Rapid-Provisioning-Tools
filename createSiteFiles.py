@@ -66,7 +66,7 @@ ETCHOSTS_APPEND_ABSPATH =    "/root/post_install_hosts_append"
 ETCINSTALLURL_ABSPATH =      "/etc/installurl"
 ETCINSTALLURL_DEFAULT_URL =  "https://cdn.openbsd.org/pub/OpenBSD"
 AUTOINSTALL_FILENAME =       "install.conf"
-AUTODISKLABEL_FILENAME_PTN = "(disklabel.[\w]+[0-9]+)"
+AUTODISKLABEL_FILENAME_PTN = r"(disklabel.[\w]+[0-9]+)"
 
 AUTOGEN_FILENAME_PACKAGES =             "_AUTOGEN_post_install_package_list.txt"
 AUTOGEN_FILENAME_SITE_INSTALL_APPEND =  "_AUTOGEN_install.site"

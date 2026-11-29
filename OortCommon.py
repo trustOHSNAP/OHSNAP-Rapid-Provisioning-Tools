@@ -279,7 +279,7 @@ def openBSDVersion(hostdef):
         if not os.path.isfile(OPENBSD_VERSION_FILENAME):
             error("Missing OpenBSD release version file '%s'" % OPENBSD_VERSION_FILENAME)
 
-        pattern = re.compile("\d{2,3}")
+        pattern = re.compile(r"\d{2,3}")
         try:
             with open(OPENBSD_VERSION_FILENAME) as f:
                 releaseText = f.read()
