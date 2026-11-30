@@ -63,7 +63,13 @@ Consider where you will want to store each of these directories. Here are some s
 
 Each of the four tools can be used on its own. The `flashInstall` and `autoinstall` tools both first run `masterDisks` in order to deploy using the latest available OpenBSD packages. `autoinstall` also runs `createSiteFiles` in order to vend the latest site configuration to targets.
 
-INSTRUCTIONS GO HERE
+#### Checking what OORT resolved
+
+Every tool can show your current configuration with one of these options:
+- `-l`/`--list-hosts` – lists provisionable hostnames and exits. The dump shows the configuration values verbatim as OORT merged them, including any secrets, so inspect before pasting anywhere.
+- `-C`/`--dump-config` – prints a JSON dictionary containing all settings (local overriding global), the boardmap, and every host with its merged options, then exits.
+
+MORE INSTRUCTIONS GO HERE
 
 
 ## Known bugs, missing features, and upcoming additions

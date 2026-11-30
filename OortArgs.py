@@ -60,6 +60,7 @@ class OortArgParser:
         operationGroup = self.parser.add_mutually_exclusive_group()
         operationGroup.add_argument("-d", "--default-operation", action='store_true', default=False, help="run this tool normally (this is the default)")
         operationGroup.add_argument("-l", "--list-hosts", action='store_true', default=False, help="instead of running this tool, list all defined hostnames and exit")
+        operationGroup.add_argument("-C", "--dump-config", action='store_true', default=False, help="instead of running this tool, print the fully merged configuration (settings, boards, hosts with their options) as JSON and exit")
 
 
     def getArgs(self):
