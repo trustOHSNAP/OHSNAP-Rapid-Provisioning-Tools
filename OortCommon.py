@@ -141,6 +141,7 @@ HOSTOPTIONS_KEY_INSTALLURL  = "etc-install-url"
 
 
 FLASHOPTIONS_FILENAME =      "_FLASHOPTIONS.json"
+BOOTLOADER_FILENAME =        "_BOOTLOADER.json"
 HOSTOPTIONS_FILENAME =       "_OPTIONS.json"
 
 OPENBSD_VERSION_FILENAME =   "RELEASE.txt"
@@ -174,8 +175,12 @@ def debug(s):
         print(s)
 
 
+def warn(s):
+    print("WARNING: %s" % s)
+
+
 def error(s):
-     raise Exception(s)
+    raise Exception(s)
 
 
 def containsWhitespace(s):
