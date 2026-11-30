@@ -266,8 +266,8 @@ def generateHostInstallSiteFile(hostname, destRootPath):
     destPath = os.path.join(destRootPath, ETCHOSTS_APPEND_ABSPATH[1:])
     debug("Write to '%s'" % (destPath))
     with open(destPath, 'w') as etcHostsAppendFile:
-        for hostname, hostip in hosts.items():
-            etcHostsAppendFile.write("%s\t%s\n" % (str(hostip), str(hostname)))
+        for entryHostname, entryIp in hosts.items(): # must not shadow 'hostname', which is used below
+            etcHostsAppendFile.write("%s\t%s\n" % (str(entryIp), str(entryHostname)))
     
     # Create /install.site script
     print("Generating '%s'..." % INSTALL_SCRIPT_ABSPATH)
