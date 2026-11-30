@@ -66,6 +66,7 @@ import re
 import shutil
 import socket
 import string
+import subprocess
 import sys
 
 
@@ -338,7 +339,7 @@ def getHostDefinition(hostname):
     return None
     
 
-def getBoardConfiguration(boardname):
+def loadBoardmap():
     global gBoardmap
     if gBoardmap is None:
         gBoardmap = dict()
@@ -355,10 +356,14 @@ def getBoardConfiguration(boardname):
                     boardEntry[BOARDMAP_FIELD_FLASH_OPTIONS] = json.load(flashOptionsFile)
 
             gBoardmap[boardName] = boardEntry
+    return gBoardmap
 
-    if boardname not in gBoardmap:
-        error("Board '%s' is not defined in '%s' (known boards: %s)" % (boardname, BOARDMAP_FILENAME, ", ".join(sorted(gBoardmap)) or "none"))
-    return gBoardmap[boardname]
+
+def getBoardConfiguration(boardname):
+    boardmap = loadBoardmap()
+    if boardname not in boardmap:
+        error("Board '%s' is not defined in '%s' (known boards: %s)" % (boardname, BOARDMAP_FILENAME, ", ".join(sorted(boardmap)) or "none"))
+    return boardmap[boardname]
 
 
 def sysArchNameForBoard(boardname):
@@ -533,11 +538,36 @@ def hostOptionsValue(hostname, key, defaultValue = None):
     return next((host for host in gHostMap if host[HOSTMAP_FIELD_HOSTNAME] == hostname), dict()).get(HOSTMAP_FIELD_OPTIONS_DICT, dict()).get(key, defaultValue)
 
 
+def oortVersion():
+    # git description of oort repo, or 'unknown' when running outside of a checkout
+    try:
+        result = subprocess.run(["git", "-C", gConfig[CONFIG_KEY_EXECUTABLES_PATH], "describe", "--always", "--dirty", "--tags"],
+                                capture_output=True, encoding="utf-8", timeout=10)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
 def getOperationalModeFromParsedArgs(args: dict):
     if args.list_hosts is True:
         return "list_hosts"
+    if getattr(args, "dump_config", False) is True:
+        return "dump_config"
     
     return "default"
+
+
+def dumpConfigAndExit():
+    dump = {
+        "oort-version": oortVersion(),
+        "config": gConfig,
+        "boards": loadBoardmap(),
+        "hosts": gHostMap,
+    }
+    print(json.dumps(dump, indent=2, sort_keys=True, default=str))
+    exit()
 
 
 def listHostsAndExit():
@@ -557,7 +587,7 @@ def OortInit(argParser: OortArgs):
 
     # Apply the requested log verbosity before anything else can log
     global gVerboseLogs
-    gVerboseLogs = (argParser.get('verbosity') or 0) >= 2
+    gVerboseLogs = (argParser.get('verbosity') or 0) >= 2 and not argParser.get('dump_config')
 
     # Identify what OS we are running on and initialize the OS-specific layer
     machdepInit()
@@ -572,20 +602,24 @@ def OortInit(argParser: OortArgs):
     # Get user-configurable settings
     readConfigFile()
 
+    # Determine if we should run the tool as normal or perform another action instead
+    userOptions = argParser.getArgs()
+    mode = getOperationalModeFromParsedArgs(userOptions)
+
     # Load host definitions
-    print("Loading host definitions...")
+    if mode != "dump_config":
+        print("Loading host definitions...")
     global gHostMap
     gHostMap = loadCSV(HOSTMAP_FILENAME)
     validateHostmap()
     loadHostOptions()
-    
-    userOptions = argParser.getArgs()
-    
-    # Determine if we should run the tool as normal or perform another action instead
-    mode = getOperationalModeFromParsedArgs(userOptions)    
+
+    # Run as normal or dump & exit    
     if mode == "default":
         pass
     elif mode == "list_hosts":
         listHostsAndExit()
+    elif mode == "dump_config":
+        dumpConfigAndExit()
     
     return userOptions
