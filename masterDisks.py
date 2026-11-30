@@ -97,6 +97,66 @@ SET_PACKAGE_OPTIONAL_NAMES = [
     "bsd.mp"
 ]
 
+#
+# Bootloader packages
+#
+
+# Where a package installs its per-board bootloader files (board subdirectory
+# name comes from BOARDMAP.csv's BOOTLOADER_BOARD_NAME column).
+UBOOT_TAR_BOARD_PARENT_PATH = 'share/u-boot/'
+
+UBOOT_PACKAGE_PATTERN_AARCH64 = r'u-boot-aarch64-[-\w.]+\.tgz'
+UBOOT_PACKAGE_PATTERN_ARM =     r'u-boot-arm-[-\w.]+\.tgz'
+UBOOT_PACKAGE_PATTERN_RK3328 =  r'u-boot-rk3328-[-\w.]+\.tgz'
+
+# Rockchip boot image placement, in 512-byte sectors, per the OpenBSD arm64
+# installation notes: the first-stage loader at sector 64 and the second-stage
+# FIT image at sector 16384. Newer u-boot packages ship both pre-concatenated
+# as u-boot-rockchip.bin, which goes at sector 64.
+ROCKCHIP_FILES_SPLIT = {
+    'idbloader.img': { 'ddOptions': { 'seek': '64' } },
+    'u-boot.itb':    { 'ddOptions': { 'seek': '16384' } },
+}
+ROCKCHIP_FILES_COMBINED = {
+    'u-boot-rockchip.bin': { 'ddOptions': { 'seek': '64' } },
+}
+
+# Candidate bootloader packages per board, tried in order against the mirror's
+# package SHA256 listing; the first package that exists on the mirror wins.
+# Each candidate has:
+#   'pattern': regex matched against package filenames in the SHA256 listing
+#   'arch':    the packages/<arch>/ directory to look in (arm32 and riscv64
+#              u-boot packages live under aarch64 on the mirrors)
+#   'files':   { filename under share/u-boot/<BOOTLOADER_BOARD_NAME>/ :
+#                { 'ddOptions': default dd(1) options for flashing } }
+# A board's _BOOTLOADER.json in oort-config (board/<BOARDNAME>/_BOOTLOADER.json,
+# containing {"packages": [ ...same structure... ]}) replaces these defaults, and
+# a board's _FLASHOPTIONS.json entry for a file replaces that file's dd options
+# as a whole.
+DEFAULT_BOOTLOADER_PACKAGES = {
+    # OpenBSD 7.9 moved the RK3328 boards out of u-boot-aarch64 into their own
+    # u-boot-rk3328 package, which only ships the combined image.
+    # Older releases are served by the fallback entry.
+    'rock64': [
+        { 'pattern': UBOOT_PACKAGE_PATTERN_RK3328,  'arch': 'aarch64', 'files': ROCKCHIP_FILES_COMBINED },
+        { 'pattern': UBOOT_PACKAGE_PATTERN_AARCH64, 'arch': 'aarch64', 'files': ROCKCHIP_FILES_SPLIT },
+    ],
+    'rockpi4': [
+        { 'pattern': UBOOT_PACKAGE_PATTERN_AARCH64, 'arch': 'aarch64', 'files': ROCKCHIP_FILES_SPLIT },
+    ],
+    'rockpro64': [
+        { 'pattern': UBOOT_PACKAGE_PATTERN_AARCH64, 'arch': 'aarch64', 'files': ROCKCHIP_FILES_SPLIT },
+    ],
+    'pinebookpro': [
+        { 'pattern': UBOOT_PACKAGE_PATTERN_AARCH64, 'arch': 'aarch64', 'files': ROCKCHIP_FILES_SPLIT },
+    ],
+    'beagleboneblack': [
+        { 'pattern': UBOOT_PACKAGE_PATTERN_ARM, 'arch': 'aarch64', 'files': { 'MLO': dict(), 'u-boot.img': dict() } },
+    ],
+}
+
+BOOTLOADER_PACKAGE_LABEL = 'u-boot'
+
 # HTTP response codes
 HTTP_OK = 200
 HTTP_PARTIAL_CONTENT = 206
@@ -259,61 +319,143 @@ def urlForHostInstallSets(hostdef):
     return setsUrl
 
 
-def bootloaderPackagesInfoForHost(hostdef):
-    # key: package name/label
-    # value: dictionary ->
-    #           keys:   'pattern': package filename pattern
-    #                   'archOverride': look for package in this architecture instead of native arch    
-    bootloaderPackagesInfo = dict()
-
-    hostname = hostdef[HOSTMAP_FIELD_HOSTNAME]
-    
-    global gBootloaderPackageInfoCache
-
-    if hostname in gBootloaderPackageInfoCache:
-        debug("bootloaderPackagesInfoForHost(): found '%s' = %r" % (hostname, gBootloaderPackageInfoCache[hostname]))
-        bootloaderPackagesInfo = gBootloaderPackageInfoCache[hostname]
+# Return the candidate bootloader packages for a board, in priority order.
+# A board/<BOARDNAME>/_BOOTLOADER.json file in oort-config takes precedence
+# over the built-in DEFAULT_BOOTLOADER_PACKAGES table, so users can support
+# boards (or new package layouts) without modifying OORT itself.
+def bootloaderCandidatesForBoard(boardName):
+    overridePath = os.path.join(DOMAIN_BOARD, boardName, BOOTLOADER_FILENAME)
+    if os.path.isfile(overridePath):
+        debug("Loading bootloader package candidates from '%s'" % overridePath)
+        with open(overridePath, "r") as overrideFile:
+            override = json.load(overrideFile)
+        if not isinstance(override, dict):
+            error("'%s' must hold a JSON object with a 'packages' list" % overridePath)
+        candidates = override.get('packages')
+        source = overridePath
     else:
-        debug("bootloaderPackagesInfoForHost(): creating '%s'" % hostname)
-        setsUrl = urlForHostInstallSets(hostdef)
-    
-        boardName = hostdef[HOSTMAP_FIELD_BOARD]
-        if bootloaderBoardNameForBoard(boardName):
-            pkgArchName = pkgArchNameForBoard(boardName)
+        candidates = DEFAULT_BOOTLOADER_PACKAGES.get(boardName)
+        source = "built-in board table"
+        if candidates is None:
+            error("No bootloader package found for board '%s'. Describe it in '%s' (see 'Bootloader packages' in README.md), or clear the board's %s in %s if no bootloader is necessary." % (boardName, overridePath, BOARDMAP_FIELD_BOOTLOADER_BOARDNAME, BOARDMAP_FILENAME))
 
-            # arm64, arm32, and riscv64 all use u-boot
-            # from arm64's packages repo, for some reason.
-            if pkgArchName == "aarch64" or pkgArchName == "arm" or pkgArchName == "riscv64":
-                archSetsUrl = urljoin(setsUrl, 'aarch64' + '/')
-                ubootPackageUrlPattern = r'u-boot-' + pkgArchName + r'-[-\w.]+\.tgz'
-                bootloaderPackagesInfo['u-boot'] = {
-                    'pattern': ubootPackageUrlPattern,
-                    'archOverride': 'aarch64',
-                    'tarContentsBoardParentPath': 'share/u-boot/',
+    if not isinstance(candidates, list) or len(candidates) == 0:
+        error("Bootloader package list for board '%s' in %s must be a non-empty list" % (boardName, source))
+
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            error("Bootloader package candidate %r for board '%s' (from %s) must be a JSON object" % (candidate, boardName, source))
+        for requiredKey in ('pattern', 'arch', 'files'):
+            if requiredKey not in candidate:
+                error("Bootloader package candidate %r for board '%s' (from %s) is missing the '%s' key" % (candidate, boardName, source, requiredKey))
+        if not isinstance(candidate['pattern'], str):
+            error("The 'pattern' '%s' of a bootloader package candidate for board '%s' (from %s) must be a string holding a regular expression" % (candidate['pattern'], boardName, source))
+
+        # The pattern is matched as a group; see matchFilenamePatternInSHA256DirectoryTable()
+        try:
+            re.compile('(' + candidate['pattern'] + ')')
+        except re.error as e:
+            error("The 'pattern' '%s' of a bootloader package candidate for board '%s' (from %s) is not a valid regular expression: %s" % (candidate['pattern'], boardName, source, e))
+
+        # The architecture becomes part of a mirror URL and of a local directory path
+        if not isinstance(candidate['arch'], str) or re.fullmatch(r'[a-z0-9_]+', candidate['arch']) is None:
+            error("The 'arch' '%s' of a bootloader package candidate for board '%s' (from %s) must be an OpenBSD architecture name, such as \"aarch64\"" % (candidate['arch'], boardName, source))
+        if not isinstance(candidate['files'], dict) or len(candidate['files']) == 0:
+            error("Bootloader package candidate for board '%s' (from %s) must list at least one file to extract" % (boardName, source))
+
+        for fileName, fileOptions in candidate['files'].items():
+            # The file name becomes part of a path inside the package and of a local path
+            if '/' in fileName or fileName in ('', '.', '..'):
+                error("The 'files' entry '%s' of a bootloader package candidate for board '%s' (from %s) must be a plain file name such as \"u-boot-rockchip.bin\"" % (fileName, boardName, source))
+            if fileOptions is not None and not isinstance(fileOptions, dict):
+                error("The 'files' entry '%s' of a bootloader package candidate for board '%s' (from %s) must be a JSON object such as {\"ddOptions\": {\"seek\": \"64\"}}" % (fileName, boardName, source))
+
+            ddOptions = (fileOptions or dict()).get('ddOptions')
+            if ddOptions is None:
+                ddOptions = dict()
+            if not isinstance(ddOptions, dict):
+                error("The 'ddOptions' of '%s' for board '%s' (from %s) must be a JSON object, such as {\"seek\": \"64\"}" % (fileName, boardName, source))
+            for ddOptionName, ddOptionValue in ddOptions.items():
+                # A number is taken as its text, the way dd(1) gets it
+                if isinstance(ddOptionValue, int) and not isinstance(ddOptionValue, bool):
+                    ddOptions[ddOptionName] = str(ddOptionValue)
+                elif not isinstance(ddOptionValue, str):
+                    error("dd option '%s' of '%s' for board '%s' (from %s) must be a string, such as \"64\"" % (ddOptionName, fileName, boardName, source))
+
+    return candidates
+
+
+# Pick the bootloader package(s) to use for a host.
+# Downloads the SHA256 listing of the candidates' packages/<arch>/ directories
+# in turn (into packagesRootDirPath/<arch>/) and selects the first candidate
+# present on the mirror; a candidate whose listing the mirror does not have is
+# not present. The result is cached per host for the staging step.
+# Returns a dict keyed by package label whose values have:
+#   'filename', 'arch', 'url', 'downloadDir', 'files' (see
+#   DEFAULT_BOOTLOADER_PACKAGES for 'files').
+def resolveBootloaderPackagesForHost(hostdef, setsUrl, packagesRootDirPath):
+    hostname = hostdef[HOSTMAP_FIELD_HOSTNAME]
+    boardName = hostdef[HOSTMAP_FIELD_BOARD]
+    resolved = dict()
+
+    if bootloaderBoardNameForBoard(boardName):
+        candidates = bootloaderCandidatesForBoard(boardName)
+        pkgBaseUrl = urljoin(setsUrl, OPENBSD_PACKAGES_DIRNAME + '/')
+        hashDownloadPathsByArch = dict()
+        triedPatterns = list()
+
+        for candidate in candidates:
+            arch = candidate['arch']
+            archPkgsUrl = urljoin(pkgBaseUrl, arch + '/')
+            archPkgsDirPath = os.path.join(packagesRootDirPath, arch)
+            if arch not in hashDownloadPathsByArch:
+                makeDirIfNeeded(archPkgsDirPath)
+                print("Getting %s package SHA256 hashes..." % arch)
+                hashDownloadPath = os.path.join(archPkgsDirPath, HASH_FILENAME)
+                # A listing the mirror does not have means none of its packages are there either
+                if downloadUrl(urljoin(archPkgsUrl, HASH_FILENAME), hashDownloadPath, allowMissing=True):
+                    downloadUrl(urljoin(archPkgsUrl, HASH_SIGNED_FILENAME), os.path.join(archPkgsDirPath, HASH_SIGNED_FILENAME))
+                    hashDownloadPathsByArch[arch] = hashDownloadPath
+                else:
+                    debug("No %s package listing at %s" % (arch, archPkgsUrl))
+                    hashDownloadPathsByArch[arch] = None
+
+            triedPatterns.append("%s/%s" % (arch, candidate['pattern']))
+            if hashDownloadPathsByArch[arch] is None:
+                continue
+            hashMatchResult = matchFilenamePatternInSHA256DirectoryTable(hashDownloadPathsByArch[arch], candidate['pattern'])
+            if hashMatchResult is not None:
+                pkgFilename = hashMatchResult['filename']
+                debug("Bootloader package for '%s': %s (pattern %s)" % (hostname, pkgFilename, candidate['pattern']))
+                resolved[BOOTLOADER_PACKAGE_LABEL] = {
+                    'filename': pkgFilename,
+                    'arch': arch,
+                    'url': urljoin(archPkgsUrl, pkgFilename),
+                    'downloadDir': archPkgsDirPath,
+                    'files': candidate['files'],
                 }
+                break
 
-            # In general, each board may specify different bootloader files
-            if  boardName == "rockpi4" or \
-                boardName == "rock64" or \
-                boardName == "rockpro64" or \
-                boardName == "pinebookpro":
-                bootloaderPackagesInfo['u-boot']['tarContentsExtractBoardChildPaths'] = [
-                    'idbloader.img',
-                    'u-boot.itb'
-                ]
-            elif boardName == "beagleboneblack":
-                bootloaderPackagesInfo['u-boot']['tarContentsExtractBoardChildPaths'] = [
-                    'MLO',
-                    'u-boot.img'
-                ]
+        if len(resolved) == 0:
+            error("Could not find a bootloader package for board '%s' at %s -- tried %s. Perhaps the package was moved or renamed, or the mirror is in the middle of being updated?" % (boardName, pkgBaseUrl, ", ".join(triedPatterns)))
 
-        gBootloaderPackageInfoCache[hostname] = bootloaderPackagesInfo
-        
-    return bootloaderPackagesInfo
+    global gBootloaderPackageInfoCache
+    gBootloaderPackageInfoCache[hostname] = resolved
+    return resolved
+
+
+# Return the bootloader package(s) previously resolved for a host by resolveBootloaderPackagesForHost()
+def bootloaderPackagesInfoForHost(hostdef):
+    hostname = hostdef[HOSTMAP_FIELD_HOSTNAME]
+    if hostname not in gBootloaderPackageInfoCache:
+        error("Bootloader packages for host '%s' have not been resolved; download the host's images first" % hostname)
+    return gBootloaderPackageInfoCache[hostname]
 
 
 # Download a small file completely, replacing destPath only on success.
-def downloadUrl(url, destPath):
+# Returns True on success, False on an HTTP 404 error if allowMissing
+# is enabled, and otherwise aborts the whole program.
+def downloadUrl(url, destPath, allowMissing = False):
     debug("[download] %s -> %s" % (url, destPath))
 
     body = io.BytesIO()
@@ -323,6 +465,8 @@ def downloadUrl(url, destPath):
             announcedLength = response.headers.get("Content-Length")
             isChunked = (response.headers.get("Transfer-Encoding") or "").lower() == "chunked"
     except urllib.error.HTTPError as e:
+        if allowMissing and e.code == HTTP_NOT_FOUND:
+            return False
         error("Can't download %s: HTTP %i %s" % (url, e.code, e.reason))
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         error("Can't download %s: %s" % (url, e))
@@ -343,6 +487,7 @@ def downloadUrl(url, destPath):
         os.replace(destPath + ".part", destPath)
     except OSError as e:
         error("Can't write '%s': %s" % (destPath, e))
+    return True
 
 
 # Return the size in bytes of a remote file per its Content-Length header (0 if unknown), or None if the mirror doesn't have the file.
@@ -597,42 +742,14 @@ def downloadImagesForHost(hostdef):
     installImageUrl = urljoin(archSetsUrl, installImageName)
     downloadResumableUrlIfNeeded(installImageUrl, os.path.join(outputDirs['system'], installImageName), 'install_system')
 
-    # Any bootloader package(s) to download?
-    bootloaderPackagesInfo = bootloaderPackagesInfoForHost(hostdef)
-    if len(bootloaderPackagesInfo):
-        pkgBaseUrl = urljoin(setsUrl, OPENBSD_PACKAGES_DIRNAME + '/')
-        
-        # Download bootloader package(s)
-        for pkgLabel, pkgInfo in bootloaderPackagesInfo.copy().items():
-            pkgUrlPattern = pkgInfo['pattern']
-            pkgArch = pkgInfo.get('archOverride', pkgArchNameForBoard(boardName)) # Check if we need to override the architecture of the package
-            archPkgsUrl = urljoin(pkgBaseUrl, pkgArch + '/')
-            debug("archPkgsUrl = %s" % archPkgsUrl)
-
-            # Download the latest SHA256 file for packages
-            print("Getting package SHA256 hashes...")
-            hashUrl = urljoin(archPkgsUrl, HASH_FILENAME)
-            hashDownloadPath = os.path.join(outputDirs['package'], HASH_FILENAME)
-            downloadUrl(hashUrl, hashDownloadPath)
-            hashSigUrl = urljoin(archPkgsUrl, HASH_SIGNED_FILENAME)
-            hashSigDownloadPath = os.path.join(outputDirs['package'], HASH_SIGNED_FILENAME)
-            downloadUrl(hashSigUrl, hashSigDownloadPath)
-
-            # Find exact filename by matching pattern to hash file entries
-            hashMatchResult = matchFilenamePatternInSHA256DirectoryTable(hashDownloadPath, pkgUrlPattern)
-            if hashMatchResult is None:
-                error("Could not find bootloader package file matching pattern '%s' in SHA256 file at URL: %s -- perhaps the file was moved or renamed, or the mirror is in the middle of being updated?" % (pkgUrlPattern, hashUrl))
-            assert 'filename' in hashMatchResult
-            pkgFilename = hashMatchResult['filename']
-            print("Downloading '%s'..." % pkgFilename)
-            pkgUrl = urljoin(archPkgsUrl, pkgFilename)
-            downloadResumableUrlIfNeeded(pkgUrl, os.path.join(outputDirs['package'], pkgFilename), 'install_package')
-            
-            # Insert the exact filename back into the original info dict
-            global gBootloaderPackageInfoCache
-            debug("before: %r" % gBootloaderPackageInfoCache)
-            gBootloaderPackageInfoCache[hostdef[HOSTMAP_FIELD_HOSTNAME]][pkgLabel]['filename'] = pkgFilename
-            debug("after: %r" % gBootloaderPackageInfoCache)
+    # Resolve and download bootloader package(s), if the board needs any.
+    # Package SHA256 listings land in <flavor>/packages/<arch>/, which may be a
+    # different architecture directory than the board's own package arch.
+    packagesRootDirPath = os.path.dirname(outputDirs['package'])
+    bootloaderPackagesInfo = resolveBootloaderPackagesForHost(hostdef, setsUrl, packagesRootDirPath)
+    for pkgLabel, pkgInfo in bootloaderPackagesInfo.items():
+        print("Downloading '%s'..." % pkgInfo['filename'])
+        downloadResumableUrlIfNeeded(pkgInfo['url'], os.path.join(pkgInfo['downloadDir'], pkgInfo['filename']), 'install_package')
 
     outputDirs['installImageName'] = installImageName
     
@@ -659,11 +776,21 @@ def extractFilesFromTarIntoFlatDirectory(tarPath, memberPaths, destDir):
                 extractedPath = os.path.join(destDir, os.path.basename(memberPath))
                 tmpFilePath = os.path.join(tmpDirPath, memberPath) # The file is extracted as full path, not a top-level file, so extract in a temporary directory and then move the file up manually
                 debug("Extract tar path %s -> %s -> %s" % (memberPath, tmpFilePath, extractedPath))
-                tar.extract(memberPath, path=tmpDirPath, set_attrs=False)
+                try:
+                    member = tar.getmember(memberPath)
+                except KeyError:
+                    error("'%s' does not contain '%s'. The package layout may have changed for this OpenBSD release; check the board's %s in %s, and its board/<BOARDNAME>/%s if it has one." % (tarPath, memberPath, BOARDMAP_FIELD_BOOTLOADER_BOARDNAME, BOARDMAP_FILENAME, BOOTLOADER_FILENAME))
+                # Only a regular file is staged: a link, directory or special file in the package is refused
+                if not member.isreg():
+                    error("'%s' in '%s' is not a regular file" % (memberPath, tarPath))
+                try:
+                    tar.extract(member, path=tmpDirPath, set_attrs=False, filter='data')
+                except TypeError: # Python without the tarfile extraction filters (< 3.12 / older patch releases)
+                    tar.extract(member, path=tmpDirPath, set_attrs=False)
                 shutil.move(tmpFilePath, extractedPath)
 
     
-def manifestFileInfo(filename, path, boardnameForImageFlashing = None):
+def manifestFileInfo(filename, path, boardnameForImageFlashing = None, defaultDdOptions = None):
     abspath = os.path.abspath(path)
     assert not containsWhitespace(filename)
     assert not containsWhitespace(abspath)
@@ -673,12 +800,20 @@ def manifestFileInfo(filename, path, boardnameForImageFlashing = None):
         'abspath': abspath
     }
 
+    # Built-in defaults (e.g. Rockchip bootloader offsets) apply unless the
+    # board's _FLASHOPTIONS.json has an entry for this file.
+    if defaultDdOptions:
+        imageInfo['ddOptions'] = dict(defaultDdOptions)
+
     if boardnameForImageFlashing is not None:
         flashOptionsForAllImages = installImageFlashOptionsForBoard(boardnameForImageFlashing)
         debug("Board '%s' flash options: %r" % (boardnameForImageFlashing, flashOptionsForAllImages))
         if flashOptionsForAllImages is not None:
             if filename in flashOptionsForAllImages:
                 imageInfo['ddOptions'] = flashOptionsForAllImages[filename]['ddOptions']
+                # The entry replaces the built-in options as a whole, offset included
+                if 'seek' in (defaultDdOptions or dict()) and 'seek' not in (imageInfo['ddOptions'] or dict()):
+                    warn("'%s' for board '%s' has no 'seek' in its %s entry, which replaces the built-in dd options (seek=%s), so it will be written to the start of the card" % (filename, boardnameForImageFlashing, FLASHOPTIONS_FILENAME, defaultDdOptions['seek']))
 
     return imageInfo
 
@@ -711,19 +846,16 @@ def stageImagesForHost(hostdef, downloadDirPaths):
     # Extract bootloader package(s), if any
     bootloaderPackagesInfo = bootloaderPackagesInfoForHost(hostdef)
     for pkgName, pkgInfo in bootloaderPackagesInfo.items():
-        print("Staging '%s'..." % pkgName)
+        print("Staging '%s' (%s)..." % (pkgName, pkgInfo['filename']))
         debug("pkgInfo = %r" % pkgInfo)
-        pkgPath = os.path.join(downloadDirPaths['package'], pkgInfo['filename'])
+        pkgPath = os.path.join(pkgInfo['downloadDir'], pkgInfo['filename'])
         debug("stage file path = %s" % pkgPath)
-        tarBoardParentPath = pkgInfo['tarContentsBoardParentPath']
         tarBoardName = bootloaderBoardNameForBoard(boardName)
-        tarBoardChildPaths = pkgInfo['tarContentsExtractBoardChildPaths']
         tarMemberPaths = list()
-        for childPath in tarBoardChildPaths:
-            tarMemberPath = os.path.join(os.path.join(tarBoardParentPath, tarBoardName), childPath)
+        for imageName, imageOptions in pkgInfo['files'].items():
+            tarMemberPath = os.path.join(UBOOT_TAR_BOARD_PARENT_PATH, tarBoardName, imageName)
             tarMemberPaths.append(tarMemberPath)
-            imageName = os.path.basename(tarMemberPath)
-            installerDiskManifest.append(manifestFileInfo(imageName, os.path.join(outputDirs['install'], imageName), boardName))
+            installerDiskManifest.append(manifestFileInfo(imageName, os.path.join(outputDirs['install'], imageName), boardName, (imageOptions or dict()).get('ddOptions')))
         extractFilesFromTarIntoFlatDirectory(pkgPath, tarMemberPaths, outputDirs['install'])
 
     #

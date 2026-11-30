@@ -69,6 +69,32 @@ Every tool can show your current configuration with one of these options:
 - `-l`/`--list-hosts` – lists provisionable hostnames and exits. The dump shows the configuration values verbatim as OORT merged them, including any secrets, so inspect before pasting anywhere.
 - `-C`/`--dump-config` – prints a JSON dictionary containing all settings (local overriding global), the boardmap, and every host with its merged options, then exits.
 
+
+#### Bootloader packages
+
+Boards whose `BOOTLOADER_BOARD_NAME` in `BOARDMAP.csv` is non-empty get their U-Boot images from an OpenBSD `u-boot-*` fileset package. OORT knows the set packages for `rock64`, `rockpi4`, `rockpro64`, `pinebookpro` and `beagleboneblack` out of the box, and the `dd` offsets for the four Rockchip boards. That includes the OpenBSD 7.9 move of the RK3328 boards into their own `u-boot-rk3328` package (older releases automatically fall back to `u-boot-aarch64`). A new board, or a new set package layout, should be described in `board/<BOARDNAME>/_BOOTLOADER.json`; e.g.,
+
+```json
+{
+    "packages": [
+        {
+            "pattern": "u-boot-rk3328-[-\\w.]+\\.tgz",
+            "arch": "aarch64",
+            "files": { "u-boot-rockchip.bin": { "ddOptions": { "seek": "64" } } }
+        },
+        {
+            "pattern": "u-boot-aarch64-[-\\w.]+\\.tgz",
+            "arch": "aarch64",
+            "files": { "idbloader.img": { "ddOptions": { "seek": "64" } },
+                       "u-boot.itb":    { "ddOptions": { "seek": "16384" } } }
+        }
+    ]
+}
+```
+
+Candidates are tried in sequential order against the mirror's `packages/<arch>/SHA256` listing and the first package present is used; `files` are taken from `share/u-boot/<BOOTLOADER_BOARD_NAME>/` inside it. A board's `_FLASHOPTIONS.json` entry for a file replaces that file's `ddOptions` as a whole, so an entry for a bootloader image must repeat its `seek`; without it the image is flashed to the start of the card, and mastering prints a `WARNING:` line.
+
+
 MORE INSTRUCTIONS GO HERE
 
 

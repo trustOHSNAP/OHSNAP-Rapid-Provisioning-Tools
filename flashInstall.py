@@ -156,9 +156,7 @@ def runCommand(cmd: list, destructive=True, superuser=False):
         error("Aborting.")
 
 
-def flashNode(nodeName, manifest):
-    machdep_validate_disk_node(nodeName)
-    print("Flashing %s..." % nodeName)
+def flashCommandsForManifest(nodeName, manifest):
     flashCommands = list()
     debug("Preparing commands from manifest %r" % manifest)
     for imageInfo in manifest:
@@ -171,12 +169,17 @@ def flashNode(nodeName, manifest):
         if 'ddOptions' in imageInfo:
             for k,v in imageInfo['ddOptions'].items():
                 assert not containsWhitespace(k)
-                assert not containsWhitespace(v)
+                assert isinstance(v, str) and not containsWhitespace(v), "dd option '%s' of image file '%s' must be a string without whitespace, such as \"64\"" % (k, imageName)
                 command.append('%s=%s' % (k, v))
 
         debug("Adding command:  %r" % command)
         flashCommands.append(command)
+    return flashCommands
 
+
+def flashNode(nodeName, flashCommands):
+    machdep_validate_disk_node(nodeName)
+    print("Flashing %s..." % nodeName)
     for command in flashCommands:
         machdep_unmount_disk(nodeName)
         runCommand(command, destructive=True, superuser=True)
@@ -189,8 +192,9 @@ def flashNode(nodeName, manifest):
     
 
 def eraseAndFlashNode(nodeName, diskManifest):
+    flashCommands = flashCommandsForManifest(nodeName, diskManifest)
     machdep_erase_disk(nodeName)
-    flashNode(nodeName, diskManifest)
+    flashNode(nodeName, flashCommands)
 
 
 def main(argv):
