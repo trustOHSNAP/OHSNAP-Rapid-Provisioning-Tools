@@ -58,6 +58,7 @@ from machdep import machdepInit
 # STANDARD LIBRARIES
 import csv
 import hashlib
+import http.client
 from ipaddress import ip_address, IPv4Address
 import json
 import os
@@ -68,6 +69,9 @@ import socket
 import string
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 
 #
@@ -144,8 +148,6 @@ FLASHOPTIONS_FILENAME =      "_FLASHOPTIONS.json"
 BOOTLOADER_FILENAME =        "_BOOTLOADER.json"
 HOSTOPTIONS_FILENAME =       "_OPTIONS.json"
 
-OPENBSD_VERSION_FILENAME =   "RELEASE.txt"
-
 MACHDEP_DIRNAME =            "machdep"
 
 NETBOOT_APACHE_CONFIG_FILENAME = "apache.conf"
@@ -155,16 +157,32 @@ NETBOOT_APACHE_ERROR_LOG_FILENAME = "apache_error.log"
 
 SHA256_READ_CHUNK_SIZE =     1024 * 1024 # read a file in chunks of 1MB when computing SHA256 hash
 
+# OpenBSD version detection. MIRROR_ROOT_HTTP_URL is the single
+# source of truth for the mirror (masterDisks reads it from here too). The
+# homepage is OpenBSD's own statement of the current -release, and the
+# signing-key name in a snapshot directory's SHA256.sig is the version of the
+# snapshots in it. The announced release is cross-checked against amd64,
+# which every release publishes.
+MIRROR_ROOT_HTTP_URL =       'https://cdn.openbsd.org/pub/OpenBSD/'
+OPENBSD_HOMEPAGE_URL =       'https://www.openbsd.org/'
+OPENBSD_DETECTION_ARCH =     'amd64'
+OPENBSD_SHA256_SIG_FILENAME = 'SHA256.sig'
+# DEPRECATED: RELEASE.txt is no longer read: each host's OSFLAVOR sets its
+# OpenBSD version. A runtime warning is generated to remind the user to delete this.
+OPENBSD_VERSION_FILENAME =   "RELEASE.txt"
+
+
 #
 # GLOBAL VARIABLES
 #
 # Persistent
 gConfig = dict()
-gLatestOpenBsdStableVersion = None
 gVerboseLogs = False # set from the -v/--verbosity argument in OortInit()
 gCsvCache = dict()
 gBoardmap = None
 gHostMap = None
+gOpenBsdStableVersion = None    # latest *announced* -release, undotted (e.g. "80")
+gOpenBsdCurrentVersion = dict() # -current/snapshots version per architecture, undotted
 
 #
 # METHODS
@@ -274,46 +292,96 @@ def loadJSON(path):
 
 
 def isExplicitVersion(flavor):
-    """Check if OSFLAVOR is an explicit version number (e.g., '68' for 6.8)"""
+    # True when OSFLAVOR is an explicit version number (e.g. '68' for 6.8) rather
+    # than a flavor name ('stable' or 'current') that need to be resolved.
     return re.fullmatch(r'\d{2,3}', flavor) is not None
 
 
+def _httpGetText(url):
+    # Lightweight GET for version detection; the heavy fileset downloads live in
+    # masterDisks. Short timeout so detection can't hang a build.
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            return response.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        error("Can't reach '%s' to determine the OpenBSD version: %s" % (url, e))
+
+
+def _versionFromSignifyComment(sigText):
+    # A mirror SHA256.sig opens with the signing-key name, e.g.
+    #   untrusted comment: verify with openbsd-80-base.pub
+    # whose embedded digits are the authoritative, per-cycle version number.
+    match = re.search(r"openbsd-(\d{2,3})-base\.pub", sigText)
+    return match.group(1) if match else None
+
+
+def _detectAnnouncedStableVersion():
+    # 'stable' is the release OpenBSD has officially ANNOUNCED, read from the
+    # project homepage ("The current release is OpenBSD X.Y"). The homepage flips
+    # on release day, so it does not jump ahead while the next release is merely
+    # pre-staged on the mirrors.
+    text = re.sub(r"<[^>]+>", " ", _httpGetText(OPENBSD_HOMEPAGE_URL))
+    match = re.search(r"current release is\s+OpenBSD\s+(\d+)\.(\d+)", text, re.IGNORECASE)
+    if not match:
+        error("Couldn't find the current OpenBSD release on %s" % OPENBSD_HOMEPAGE_URL)
+    # Only <major>.<minor> with a one- or two-digit major and a one-digit minor is taken as a release number
+    if len(match.group(1)) > 2 or len(match.group(2)) != 1:
+        error("%s announces 'OpenBSD %s.%s', which is not a release number of the form <major>.<minor> with a one- or two-digit major and a one-digit minor" % (OPENBSD_HOMEPAGE_URL, match.group(1), match.group(2)))
+    undotted = match.group(1) + match.group(2)
+    # Best-effort cross-check: the mirror should carry that release, signed with
+    # the matching key. A mismatch only warns; the homepage is authoritative for
+    # 'stable', and a truly missing release would abort at download time.
+    try:
+        sigUrl = urllib.parse.urljoin(MIRROR_ROOT_HTTP_URL, "%s/%s/%s"
+                                      % (dottedVersion(undotted), OPENBSD_DETECTION_ARCH, OPENBSD_SHA256_SIG_FILENAME))
+        with urllib.request.urlopen(sigUrl, timeout=30) as response:
+            mirrorVersion = _versionFromSignifyComment(response.read().decode("utf-8", "replace"))
+        if mirrorVersion != undotted:
+            warn("openbsd.org announces OpenBSD %s but the mirror's signature says %r"
+                 % (dottedVersion(undotted), mirrorVersion))
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        warn("Couldn't cross-check the announced OpenBSD release against '%s': %s" % (sigUrl, e))
+    return undotted
+
+
+def _detectCurrentSnapshotVersion(arch):
+    # 'current' is the latest snapshot for one architecture. Its version number
+    # is read from that architecture's snapshot directory (the same directory
+    # its sets are downloaded from). After a release, snapshots keep the
+    # released number until -current moves to the next -beta (e.g., 7.1 ships,
+    # snapshots stay base71 until 7.2-beta), and each architecture's snapshots
+    # pick up a new number in their own time.
+    sigUrl = urllib.parse.urljoin(MIRROR_ROOT_HTTP_URL, "%s/%s/%s" % (OPENBSD_CURRENT_DIRNAME, arch, OPENBSD_SHA256_SIG_FILENAME))
+    version = _versionFromSignifyComment(_httpGetText(sigUrl))
+    if version is None:
+        error("Couldn't determine the OpenBSD -current version from %s" % sigUrl)
+    return version
+
 def openBSDVersion(hostdef):
-    openBSDVersionForHost = None
-    global gLatestOpenBsdStableVersion
-    if gLatestOpenBsdStableVersion == None:
-        if not os.path.isfile(OPENBSD_VERSION_FILENAME):
-            error("Missing OpenBSD release version file '%s'" % OPENBSD_VERSION_FILENAME)
-
-        pattern = re.compile(r"\d{2,3}")
-        try:
-            with open(OPENBSD_VERSION_FILENAME) as f:
-                releaseText = f.read().strip() # tolerate a trailing newline from any editor
-        except OSError as e:
-            error("Can't read OpenBSD version file '%s': %s" % (OPENBSD_VERSION_FILENAME, e))
-
-        if not len(releaseText) == 2 or pattern.fullmatch(releaseText) == None:
-            error("OpenBSD version file '%s' must contain a two-digit release number such as 79 (found %r)" % (OPENBSD_VERSION_FILENAME, releaseText))
-        gLatestOpenBsdStableVersion = releaseText
-    
-    # 'Stable' OS flavor uses last released version number
-    # 'Current' OS flavor uses last released version number + 1
-    # Explicit version (e.g., '68') uses that version directly
+    # Resolve a host's OSFLAVOR to a concrete OpenBSD version. 'stable' and
+    # 'current' are found authoritatively via OpenBSD's homepage and mirror.
+    global gOpenBsdStableVersion
     flavor = hostdef[HOSTMAP_FIELD_OSFLAVOR]
-    if flavor == OSFLAVOR_STABLE:
-        openBSDVersionForHost = gLatestOpenBsdStableVersion
+    if isExplicitVersion(flavor):
+        return flavor
+    elif flavor == OSFLAVOR_STABLE:
+        if gOpenBsdStableVersion is None:
+            gOpenBsdStableVersion = _detectAnnouncedStableVersion()
+        return gOpenBsdStableVersion
     elif flavor == OSFLAVOR_CURRENT:
-        openBSDVersionForHost = str(int(gLatestOpenBsdStableVersion) + 1)
-    elif isExplicitVersion(flavor):
-        openBSDVersionForHost = flavor
+        arch = sysArchNameForBoard(hostdef[HOSTMAP_FIELD_BOARD])
+        if arch not in gOpenBsdCurrentVersion:
+            gOpenBsdCurrentVersion[arch] = _detectCurrentSnapshotVersion(arch)
+        return gOpenBsdCurrentVersion[arch]
     else:
         error("Unknown OpenBSD flavor '%s'" % flavor)
-    
-    return openBSDVersionForHost
 
     
 def dottedVersion(undottedVersionString):
-    return undottedVersionString[0] + '.' + undottedVersionString[1]
+    # Minor is always a single digit (OpenBSD rolls X.9 -> (X+1).0), so the last
+    # digit is the minor and everything before it is the major: 79->7.9, 80->8.0,
+    # 100->10.0.
+    return undottedVersionString[:-1] + '.' + undottedVersionString[-1]
 
 
 def copyFileIfNeeded(srcPath, dstPath):
@@ -610,6 +678,10 @@ def OortInit(argParser: OortArgs):
     # Determine if we should run the tool as normal or perform another action instead
     userOptions = argParser.getArgs()
     mode = getOperationalModeFromParsedArgs(userOptions)
+
+    # The deprecated RELEASE.txt from older OORT versions is no longer consulted
+    if mode != "dump_config" and os.path.isfile(OPENBSD_VERSION_FILENAME):
+        warn("'%s' in oort-config is no longer read (each host's OSFLAVOR in '%s' sets its OpenBSD version) and can be deleted" % (OPENBSD_VERSION_FILENAME, HOSTMAP_FILENAME))
 
     # Load host definitions
     if mode != "dump_config":

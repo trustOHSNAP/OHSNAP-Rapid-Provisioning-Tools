@@ -63,6 +63,10 @@ Consider where you will want to store each of these directories. Here are some s
 
 Each of the four tools can be used on its own. The `flashInstall` and `autoinstall` tools both first run `masterDisks` in order to deploy using the latest available OpenBSD packages. `autoinstall` also runs `createSiteFiles` in order to vend the latest site configuration to targets.
 
+#### OpenBSD versions
+
+A host's `OSFLAVOR` in `HOSTMAP.csv` is `stable` (the release announced on [https://www.openbsd.org](https://www.openbsd.org)), `current` (the latest snapshot for the host's architecture) or an explicit release number such as `78` for 7.8. `stable` and `current` are looked up over the network when mastering disks or generating site files.
+
 #### Checking what OORT resolved
 
 Every tool can show your current configuration with one of these options:
