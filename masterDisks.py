@@ -66,8 +66,6 @@ NETBOOT_RUNTIME_NAME =      "netboot"
 STAGING_INSTALLDISK_NAME =  "install_boot_disk"
 STAGING_SETSDISK_NAME =     "sets_packages_disk"
 
-MIRROR_ROOT_HTTP_URL=       'https://cdn.openbsd.org/pub/OpenBSD/'
-
 HASH_FILENAME =             "SHA256"
 HASH_SIGNED_FILENAME =      "SHA256.sig"
 BUILDINFO_FILENAME =        "BUILDINFO"
@@ -314,7 +312,7 @@ def urlForHostInstallSets(hostdef):
     else:
         error("Unknown OpenBSD flavor '%s'" % flavor)
 
-    setsUrl = urljoin(MIRROR_ROOT_HTTP_URL, setsRemoteDirName + '/')
+    setsUrl = urljoin(OortCommon.MIRROR_ROOT_HTTP_URL, setsRemoteDirName + '/')
     debug("setsUrl = %s" % setsUrl)
     return setsUrl
 
