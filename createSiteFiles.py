@@ -32,7 +32,9 @@ from OortCommon import *
 
 
 # STANDARD LIBRARIES
+import datetime
 import errno
+import json
 import shutil
 import sys
 import tempfile
@@ -65,6 +67,8 @@ ETCHOSTS_ABSPATH =           "/etc/hosts"
 ETCHOSTS_APPEND_ABSPATH =    "/root/post_install_hosts_append"
 ETCINSTALLURL_ABSPATH =      "/etc/installurl"
 ETCINSTALLURL_DEFAULT_URL =  "https://cdn.openbsd.org/pub/OpenBSD"
+ARTIFACT_DIR_ABSPATH =       "/etc/oort"
+ARTIFACT_FILE_ABSPATH =      "/etc/oort/provision.json"
 AUTOINSTALL_FILENAME =       "install.conf"
 AUTODISKLABEL_FILENAME_PTN = r"(disklabel.[\w]+[0-9]+)"
 
@@ -247,7 +251,44 @@ def generateHostConfigurationForDomain(domain, hostdef, outputBaseDir):
                 shutil.copyfile(sourcePath, destPath)
             else:
                 error("Source path '%' is neither a file nor folder" % sourcePath)
-    
+
+
+# Default ownership and mode for files we autogenerate. A manifest entry for
+# the same path still wins, so we use setdefault instead of a plain assignment.
+def registerGeneratedPathPermissions(absPath, perm, user = "root", group = "wheel"):
+    gPermissionsMapping.setdefault(absPath, { 'user': user, 'group': group, 'perm': perm })
+
+
+def artifactRecordForHost(hostdef):
+    return {
+        "generated-by": "OHSNAP OpenBSD Rapid Provisioning Tools (OORT)",
+        "oort-version": oortVersion(),
+        "generated-at": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat(),
+        "hostname": hostdef[HOSTMAP_FIELD_HOSTNAME],
+        "realm": hostdef[HOSTMAP_FIELD_REALM],
+        "role": hostdef[HOSTMAP_FIELD_ROLE],
+        "board": hostdef[HOSTMAP_FIELD_BOARD],
+        "os-flavor": hostdef[HOSTMAP_FIELD_OSFLAVOR],
+        "openbsd-version": dottedVersion(openBSDVersion(hostdef)),
+        "admin-ip": hostdef[HOSTMAP_FIELD_ADMIN_IP],
+        "mac": hostdef[HOSTMAP_FIELD_MACADDR],
+        "host-options": hostdef.get(HOSTMAP_FIELD_OPTIONS_DICT, dict()),
+    }
+
+
+# Write /etc/oort/provision.json into the site root so the installed target
+# carries a record of its own provisioning.
+def generateArtifactFile(hostdef, destRootPath):
+    print("Generating '%s'..." % ARTIFACT_FILE_ABSPATH)
+    dirPath = os.path.join(destRootPath, ARTIFACT_DIR_ABSPATH[1:])
+    makeDirIfNeeded(dirPath)
+    registerGeneratedPathPermissions(os.path.dirname(ARTIFACT_DIR_ABSPATH), 0o755) # /etc, in case no manifest lists it
+    registerGeneratedPathPermissions(ARTIFACT_DIR_ABSPATH, 0o755)
+    registerGeneratedPathPermissions(ARTIFACT_FILE_ABSPATH, 0o644)
+    with open(os.path.join(destRootPath, ARTIFACT_FILE_ABSPATH[1:]), 'w') as artifactFile:
+        json.dump(artifactRecordForHost(hostdef), artifactFile, indent=4, sort_keys=True)
+        artifactFile.write('\n')
+
 
 # Tasks:
 # - append /etc/hosts
@@ -326,6 +367,7 @@ def generateSitePackage(hostname):
         generateHostConfigurationForDomain(domain, hostdef, outputDirs['intermediate'])
         
     generateHostInstallSiteFile(hostname, outputDirs['intermediate'])
+    generateArtifactFile(hostdef, outputDirs['intermediate'])
 
     # move intermediate build products into final location if we've made it to this point
     print("Moving merged root into %s..." % os.path.dirname(outputDirs['final']))
