@@ -93,3 +93,34 @@ class Darwin:
         assert os.path.exists(nodePath)
         assert not os.path.isdir(nodePath)
         assert not os.path.isfile(nodePath)
+
+
+    #
+    # Netboot helpers (used by autoinstall.py)
+    #
+    def netboot_dnsmasq_descriptor(self):
+        # The dnsmasq binary the user has put under machdep/Darwin/, copied into the
+        # runtime directory before use.
+        from OortCommon import configValue, CONFIG_KEY_EXECUTABLES_PATH, MACHDEP_DIRNAME
+        return {
+            'path': os.path.join(configValue(CONFIG_KEY_EXECUTABLES_PATH), MACHDEP_DIRNAME, "Darwin", "dnsmasq", "dnsmasq"),
+            'runInPlace': False,
+        }
+
+
+    def netboot_http_server_command(self, settings):
+        # macOS's bundled Apache, configured by machdep/Darwin/apache.conf.
+        import autoinstall as ai
+        return [
+            "httpd",
+            "-X", # keep in foreground
+            "-d", settings[ai.NETBOOT_RUNTIME],
+            "-f", settings[ai.NETBOOT_APACHE_CONFIG_FILE],
+            "-E", settings[ai.NETBOOT_APACHE_ERROR_FILE],
+            "-c", "PidFile " + settings[ai.NETBOOT_APACHE_PID_FILE],
+            "-c", "ErrorLog " + settings[ai.NETBOOT_APACHE_ERROR_FILE],
+            "-c", "CustomLog " + settings[ai.NETBOOT_APACHE_ACCESS_FILE] + " stdlogformat",
+            "-c", "ServerName " + settings[ai.CONFIG_KEY_NETBOOT_HOST_IP],
+            "-c", "User " + settings[ai.NETBOOT_USER],
+            "-c", "DocumentRoot " + settings[ai.NETBOOT_FSROOT],
+        ]

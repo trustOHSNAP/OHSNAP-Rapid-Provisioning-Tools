@@ -36,6 +36,7 @@ from masterDisks import generateMasteringImageForHostname, prepareNetbootDirecto
 import argparse
 import asyncio
 import os
+import pwd
 import shlex
 import shutil
 import signal
@@ -51,17 +52,20 @@ import sys
 INDEX_FILENAME =        "index.html"
 BOOTP_LEASES_FILENAME = "bootp.leases"
 SPAWN_SCRIPT_FILENAME = "runnetboot.sh"
+OORT_HTTPD_FILENAME =   "oorthttpd.py"   # OORT's own netboot HTTP server, used where Apache is not (Linux, OpenBSD)
 
-DNSMASQ_RELATIVE_PATH = os.path.join("machdep", "Darwin", "dnsmasq", "dnsmasq")
+NETBOOT_HTTP_PORT =     80
 
 NETBOOT_FSROOT =             "netboot-filesystem-root"
 NETBOOT_RUNTIME =            "netboot-runtime-dir"
+NETBOOT_USER =               "netboot-unprivileged-user"
 NETBOOT_LEASES_FILE =        "netboot-bootp-leases"
 NETBOOT_APACHE_CONFIG_FILE = "netboot-httpd-config"
 NETBOOT_APACHE_PID_FILE =    "netboot-httpd-pid"
 NETBOOT_APACHE_ERROR_FILE =  "netboot-httpd-errors"
 NETBOOT_APACHE_ACCESS_FILE = "netboot-httpd-log"
 NETBOOT_DNSMASQ_EXEC_PATH =  "netboot-dnsmasq-executable"
+NETBOOT_DNSMASQ_RUN_IN_PLACE = "netboot-dnsmasq-run-in-place"
 
 DEFAULT_DOMAIN_NAME =        "unspecified.domain"
 
@@ -123,7 +127,11 @@ class OpenBsdAutoInstaller:
         # Update our settings
         self.s[NETBOOT_FSROOT] = os.path.abspath(netbootDirectories['netboot_root'])
         self.s[NETBOOT_RUNTIME] = os.path.abspath(netbootDirectories['netboot_runtime'])
-        self.s[NETBOOT_DNSMASQ_EXEC_PATH] = os.path.join(configValue(CONFIG_KEY_EXECUTABLES_PATH), DNSMASQ_RELATIVE_PATH)
+        # The servers drop to the user whose uid runs this, whatever LOGNAME or USER say
+        self.s[NETBOOT_USER] = pwd.getpwuid(os.getuid()).pw_name
+        dnsmasqDescriptor = machdep_netboot_dnsmasq_descriptor()
+        self.s[NETBOOT_DNSMASQ_EXEC_PATH] = dnsmasqDescriptor['path']
+        self.s[NETBOOT_DNSMASQ_RUN_IN_PLACE] = dnsmasqDescriptor['runInPlace']
         self.s[NETBOOT_LEASES_FILE] = os.path.join(self.s[NETBOOT_RUNTIME], BOOTP_LEASES_FILENAME)
         self.s[NETBOOT_APACHE_CONFIG_FILE] = os.path.abspath(os.path.join(configValue(CONFIG_KEY_EXECUTABLES_PATH), MACHDEP_DIRNAME, machdep_platform(), NETBOOT_APACHE_CONFIG_FILENAME))
         self.s[NETBOOT_APACHE_PID_FILE] = os.path.join(self.s[NETBOOT_RUNTIME], NETBOOT_APACHE_PID_FILENAME)
@@ -162,10 +170,15 @@ class OpenBsdAutoInstaller:
         hostname = self.hostdef[HOSTMAP_FIELD_HOSTNAME]
 
         # Build command invocations for BOOTP and HTTP servers
+        if self.s[NETBOOT_DNSMASQ_RUN_IN_PLACE]:
+            dnsmasqInvocation = dnsmasqPath
+        else:
+            dnsmasqInvocation = "./" + os.path.basename(dnsmasqPath) # copied into the runtime directory below
         bootpServerCmd = shlex.join([
-            "./" + os.path.basename(dnsmasqPath),
+            dnsmasqInvocation,
             "--keep-in-foreground",
             "--interface=" + self.s[CONFIG_KEY_NETBOOT_INTERFACE],
+            "--bind-interfaces", # DNS and TFTP bind the addresses of that interface and of loopback (dnsmasq adds it), not the wildcard, so a resolver on another address does not conflict
             "--no-hosts",
             "--no-resolv",
             "--enable-tftp",
@@ -175,21 +188,9 @@ class OpenBsdAutoInstaller:
             "--dhcp-host=" + self.s[CONFIG_KEY_NETBOOT_TARGET_MAC] + ',' + self.s[CONFIG_KEY_NETBOOT_TARGET_IP] + ',' + hostname + ',infinite',
             "--dhcp-boot=" + hostname + "/auto_install," + self.s[CONFIG_KEY_NETBOOT_HOST_IP],
             "--dhcp-option=option:domain-name," + self.s[HOSTOPTIONS_KEY_DOMAIN_NAME],
-            "--user=" + os.getlogin()
+            "--user=" + self.s[NETBOOT_USER]
         ])
-        httpServerCmd = shlex.join([
-            "httpd",
-            "-X", # keep in foreground
-            "-d", self.s[NETBOOT_RUNTIME],
-            "-f", self.s[NETBOOT_APACHE_CONFIG_FILE],
-            "-E", self.s[NETBOOT_APACHE_ERROR_FILE],
-            "-c", "PidFile " + self.s[NETBOOT_APACHE_PID_FILE],
-            "-c", "ErrorLog " + self.s[NETBOOT_APACHE_ERROR_FILE],
-            "-c", "CustomLog " + self.s[NETBOOT_APACHE_ACCESS_FILE] + " stdlogformat",
-            "-c", "ServerName " + self.s[CONFIG_KEY_NETBOOT_HOST_IP],
-            "-c", "User " + os.getlogin(),
-            "-c", "DocumentRoot " + self.s[NETBOOT_FSROOT],
-        ])
+        httpServerCmd = shlex.join(machdep_netboot_http_server_command(self.s))
         
         # Create a master spawning-reaping script file to manage the server subtasks
         varSubs = { "$NETBOOT_RUNTIME_DIR": os.path.abspath(self.s[NETBOOT_RUNTIME]),
@@ -272,11 +273,12 @@ done
             spawnScriptFile.write(spawnScript)
         os.chmod(spawnScriptPath, userRXMode)
         
-        # Copy the dnsmasq binary to the local netboot runtime directory so that we can chroot() there
-        src = dnsmasqPath
-        dst = os.path.join(self.s[NETBOOT_RUNTIME], os.path.basename(dnsmasqPath))
-        copyFileIfNeeded(src, dst)
-        os.chmod(dst, userRXMode)
+        # Copy a bundled dnsmasq binary to the local netboot runtime directory so that we can chroot() there
+        if not self.s[NETBOOT_DNSMASQ_RUN_IN_PLACE]:
+            src = dnsmasqPath
+            dst = os.path.join(self.s[NETBOOT_RUNTIME], os.path.basename(dnsmasqPath))
+            copyFileIfNeeded(src, dst)
+            os.chmod(dst, userRXMode)
         
         # Re-read the script file we just wrote out just out of sheer paranoia
         with open(spawnScriptPath, 'r') as reopenedSpawnScriptFile:

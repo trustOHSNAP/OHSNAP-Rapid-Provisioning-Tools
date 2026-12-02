@@ -25,6 +25,7 @@ from __future__ import annotations
 
 # STANDARD LIBRARIES
 import os
+import shutil
 import signal
 import subprocess
 
@@ -66,3 +67,31 @@ class OpenBSD:
             cmd.send_signal(signal.SIGINT)
     
         return cmd.returncode
+
+
+    #
+    # Netboot helpers (used by autoinstall.py)
+    #
+    def netboot_dnsmasq_descriptor(self):
+        # dnsmasq from the OpenBSD package of the same name, used in place.
+        path = shutil.which('dnsmasq', path="/usr/local/sbin:/usr/local/bin:" + os.environ.get("PATH", ""))
+        if path is None:
+            from OortCommon import error
+            error("dnsmasq is required for netboot but was not found. Install it with 'pkg_add dnsmasq'. OORT runs the binary itself, so the rc service need not be enabled and must not be running; 'Host operating systems' in the README says what else must not be running.")
+        return { 'path': path, 'runInPlace': True }
+
+
+    def netboot_http_server_command(self, settings):
+        # OORT's own privilege-dropping stdlib server. OpenBSD's httpd(8) takes
+        # none of the Apache flags, so we use ours here too.
+        from OortCommon import configValue, CONFIG_KEY_EXECUTABLES_PATH
+        import autoinstall as ai
+        return [
+            os.path.join(configValue(CONFIG_KEY_EXECUTABLES_PATH), ai.OORT_HTTPD_FILENAME),
+            "--bind", settings[ai.CONFIG_KEY_NETBOOT_HOST_IP],
+            "--port", str(ai.NETBOOT_HTTP_PORT),
+            "--directory", settings[ai.NETBOOT_FSROOT],
+            "--user", settings[ai.NETBOOT_USER],
+            "--access-log", settings[ai.NETBOOT_APACHE_ACCESS_FILE],
+            "--error-log", settings[ai.NETBOOT_APACHE_ERROR_FILE],
+        ]

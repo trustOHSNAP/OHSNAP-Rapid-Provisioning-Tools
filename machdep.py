@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from machdep_darwin import Darwin
+    from machdep_linux import Linux
     from machdep_openbsd import OpenBSD
 
 
@@ -55,6 +56,16 @@ def machdep_erase_disk(nodeName):
 def machdep_validate_disk_node(nodeName):
     return machdep().validate_disk_node(nodeName)
 
+# A dict with 'path' to the dnsmasq binary and 'runInPlace'. When runInPlace is
+# False the caller copies the binary into the netboot runtime directory first.
+def machdep_netboot_dnsmasq_descriptor():
+    return machdep().netboot_dnsmasq_descriptor()
+
+# The argv list that serves the netboot root over HTTP for the given autoinstall
+# settings.
+def machdep_netboot_http_server_command(settings: dict):
+    return machdep().netboot_http_server_command(settings)
+
 def machdep_platform():
     return os.uname().sysname
     
@@ -65,6 +76,7 @@ def machdep_platform():
 import os
 
 from machdep_darwin import Darwin
+from machdep_linux import Linux
 from machdep_openbsd import OpenBSD
 
 gMachdep = None
@@ -86,6 +98,12 @@ class Machdep(object):
     def validate_disk_node(self, nodeName):
         raise NotImplementedError()
 
+    def netboot_dnsmasq_descriptor(self):
+        raise NotImplementedError()
+
+    def netboot_http_server_command(self, settings):
+        raise NotImplementedError()
+
     
 def GetMachindDependentClassName():
     osName = os.uname().sysname
@@ -93,8 +111,11 @@ def GetMachindDependentClassName():
         return Darwin
     elif osName == "OpenBSD":
         return OpenBSD
+    elif osName == "Linux":
+        return Linux
     else:
-        error("The %s operating system is not currently supported." % osName)
+        from OortCommon import error # imported lazily: OortCommon imports this module
+        error("The %s operating system is not currently supported as an OORT host (supported: macOS, OpenBSD, Linux)." % osName)
 
 
 def machdep():
