@@ -33,7 +33,8 @@ OORT provides tools to perform the following tasks:
 - A host system running a supported OS:
     - macOS (tested on Catalina)
     - OpenBSD (tested on 7.1)
-- A supported release of OpenBSD you intend to install on your target(s) (does not need to be installed yet) - tested on 7.0-7.1
+    - Linux (any distribution with util-linux and `sudo`; the `dnsmasq` package is needed for `autoinstall`)
+- A supported release of OpenBSD you intend to install on your target(s) (does not need to be installed yet) - tested on 7.0-8.0
 
 
 ## Installation and Configuration
@@ -62,6 +63,9 @@ Consider where you will want to store each of these directories. Here are some s
 ## Usage
 
 Each of the four tools can be used on its own. The `flashInstall` and `autoinstall` tools both first run `masterDisks` in order to deploy using the latest available OpenBSD packages. `autoinstall` also runs `createSiteFiles` in order to vend the latest site configuration to targets.
+
+MORE INSTRUCTIONS GO HERE
+
 
 #### OpenBSD versions
 
@@ -99,7 +103,21 @@ Boards whose `BOOTLOADER_BOARD_NAME` in `BOARDMAP.csv` is non-empty get their U-
 Candidates are tried in sequential order against the mirror's `packages/<arch>/SHA256` listing and the first package present is used; `files` are taken from `share/u-boot/<BOOTLOADER_BOARD_NAME>/` inside it. A board's `_FLASHOPTIONS.json` entry for a file replaces that file's `ddOptions` as a whole, so an entry for a bootloader image must repeat its `seek`; without it the image is flashed to the start of the card, and mastering prints a `WARNING:` line.
 
 
-MORE INSTRUCTIONS GO HERE
+## Host operating systems
+
+Currently macOS and Linux are fully supported, and OpenBSD is partially supported, as host OSes. Host platform-dependent features are implemented as follows:
+
+| FEATURE | macOS | OpenBSD | Linux |
+|---|---|---|---|
+| privilege escalation | `sudo` | `doas` | `sudo` |
+| erase before flashing (`flashInstall.py`) | `diskutil eraseDisk` | *not yet implemented* | `wipefs --all --force`, then `blockdev --rereadpt` |
+| removable media detection (`flashInstall.py`) | IOKit | *not yet implemented* | `lsblk` and `findmnt`; a disk is not offered while anything on it is swap, a ZFS pool member, or mounted outside `/media`, `/run/media` and `/mnt`, searched for in the kernel's mount table by device number, device name and `btrfs` filesystem UUID |
+| netboot DHCP/BOOTP (`autoinstall.py`) | user-installed precompiled `dnsmasq` binary at `machdep/Darwin/dnsmasq/dnsmasq` | `pkg_add dnsmasq` | distribution `dnsmasq` package |
+| netboot HTTP (`autoinstall.py`) | system Apache binary configured with user-provided `machdep/Darwin/apache.conf` | `oorthttpd.py` | `oorthttpd.py` |
+
+`oorthttpd.py` is a custom, privilege-dropping, static HTTP server implemented using only the Python standard library.
+
+`dnsmasq` binds the addresses of its DNS and TFTP listeners to the netboot and loopback interfaces, not the wildcard address, so it does not disturb a resolver bound to another address, such as systemd-resolved on 127.0.0.53. However, a DNS server on 127.0.0.1 or ::1, or a DNS, DHCP or TFTP server that listens on all addresses, has to be stopped first, and so does a system-wide dnsmasq service that installing the `dnsmasq` package may have started (Debian's and Ubuntu's packages enable it).
 
 
 ## Known bugs, missing features, and upcoming additions
@@ -108,6 +126,5 @@ MORE INSTRUCTIONS GO HERE
 - `autoinstall`: Need a setup script to download and compile `dnsmasq` into `machdep` directory
 - Need a `setup.py` command for guiding the user through initial setup
 - Need a standalone `oort` command for invoking main features
-- ALL: Linux host OS is planned but not yet supported
 - ALL: Windows host OS is specifically unsupported and is unlikely to be supported without external code contributions
 - ALL: The code will likely need a total rewrite to make it cleaner, more uniform, and more Pythonic
