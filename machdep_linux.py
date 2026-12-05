@@ -31,9 +31,9 @@ import json
 import os
 import re
 import shutil
-import signal
 import stat
 import subprocess
+import sys
 
 #
 # Try to avoid import recursion
@@ -68,23 +68,53 @@ class Linux:
         pass
 
 
-    def run_command(self, cmd: list, superuser = False):
-        from OortCommon import debug
+    def netboot_detach_command(self):
+        # 'setsid --fork' always forks before calling setsid(), so the server gets
+        # a session of its own, with no controlling terminal, whatever process
+        # group the launch wrapper is in. The fork hides the server's pid, which
+        # the generated script recovers from a pid file the launch wrapper writes.
+        return ['setsid', '--fork'] if shutil.which('setsid') else list()
 
-        debug("run_command(cmd = %r, superuser = %r)" % (cmd, superuser))
+
+    def netboot_interface_setup(self, interface, ip, prefix):
+        cidr = "%s/%s" % (ip, prefix)
+        return {
+            'add': ['ip', 'addr', 'add', cidr, 'dev', interface],  # fails if already present
+            'up':  ['ip', 'link', 'set', interface, 'up'],
+            'del': ['ip', 'addr', 'del', cidr, 'dev', interface],
+        }
+
+
+    def netboot_interface_ipv4_addresses(self, interface):
+        # The IPv4 addresses currently on the interface, read from the output of
+        # 'ip -4 -o addr show dev <iface>'.
+        try:
+            out = subprocess.run(['ip', '-4', '-o', 'addr', 'show', 'dev', interface],
+                                 capture_output=True, encoding='utf-8', check=True).stdout
+        except Exception:
+            return list()
+        addresses = list()
+        for line in out.splitlines():
+            tokens = line.split()
+            if 'inet' in tokens:
+                addresses.append(tokens[tokens.index('inet') + 1].split('/')[0])
+        return addresses
+
+
+    def run_command(self, cmd: list, superuser = False, interactive = False):
+        from OortCommon import debug
+        from machdep import drain_stdout_until_exit, run_command_interactive
+
+        debug("run_command(cmd = %r, superuser = %r, interactive = %r)" % (cmd, superuser, interactive))
 
         argv = list(cmd)
         if superuser:
             argv.insert(0, 'sudo')
 
-        with subprocess.Popen(argv, stdout=subprocess.PIPE, bufsize=1, universal_newlines=True) as process:
-            try:
-                for line in process.stdout:
-                    print(line, end='')
-            except KeyboardInterrupt:
-                process.send_signal(signal.SIGINT)
-
-        return process.returncode
+        if interactive:
+            return run_command_interactive(argv)
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, bufsize=1, universal_newlines=True)
+        return drain_stdout_until_exit(process)
 
 
     def mounted_removable_devices(self):
@@ -181,6 +211,7 @@ class Linux:
         from OortCommon import configValue, CONFIG_KEY_EXECUTABLES_PATH
         import autoinstall as ai
         return [
+            sys.executable,  # explicit interpreter: independent of the shebang and of sudo's reset PATH
             os.path.join(configValue(CONFIG_KEY_EXECUTABLES_PATH), ai.OORT_HTTPD_FILENAME),
             "--bind", settings[ai.CONFIG_KEY_NETBOOT_HOST_IP],
             "--port", str(ai.NETBOOT_HTTP_PORT),
@@ -188,7 +219,43 @@ class Linux:
             "--user", settings[ai.NETBOOT_USER],
             "--access-log", settings[ai.NETBOOT_APACHE_ACCESS_FILE],
             "--error-log", settings[ai.NETBOOT_APACHE_ERROR_FILE],
+            "--sentinel-file", settings[ai.NETBOOT_SENTINEL_FILE],
         ]
+
+
+    #
+    # NAT (used by autoinstall once the target signals that installation is done)
+    #
+    def netboot_uplink_interface(self):
+        # The host's internet-facing interface: the device of the default route.
+        try:
+            out = subprocess.run(['ip', '-4', 'route', 'show', 'default'],
+                                 capture_output=True, encoding='utf-8', check=True).stdout
+        except Exception:
+            return None
+        for line in out.splitlines():
+            toks = line.split()
+            if 'dev' in toks:
+                return toks[toks.index('dev') + 1]
+        return None
+
+    def netboot_ip_forward_sysctl(self):
+        return 'net.ipv4.ip_forward'
+
+    def netboot_nat_commands(self, uplink, netbootInterface, subnet):
+        # iptables rules that masquerade the netboot subnet out through the uplink.
+        # Returns {'up': [argv, ...], 'down': [argv, ...]}; 'down' reverses 'up'.
+        rules = [
+            ['-t', 'nat', 'POSTROUTING', '-s', subnet, '-o', uplink, '-j', 'MASQUERADE'],
+            ['FORWARD', '-i', netbootInterface, '-o', uplink, '-j', 'ACCEPT'],
+            ['FORWARD', '-i', uplink, '-o', netbootInterface, '-m', 'state', '--state', 'RELATED,ESTABLISHED', '-j', 'ACCEPT'],
+        ]
+        def cmd(action, rule):
+            # rule may start with '-t nat'; the add/delete action goes before the chain
+            if rule[0] == '-t':
+                return ['iptables', rule[0], rule[1], action] + rule[2:]
+            return ['iptables', action] + rule
+        return {'up': [cmd('-A', r) for r in rules], 'down': [cmd('-D', r) for r in rules]}
 
 
     #

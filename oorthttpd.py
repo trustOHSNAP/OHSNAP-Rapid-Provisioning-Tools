@@ -47,6 +47,11 @@ import sys
 #
 # CONSTANTS
 #
+# Reserved path a target's install.site fetches to tell OORT the installation is
+# finished (all sets downloaded); OORT then switches the host over to NAT. The
+# handler records it by creating the file named with --sentinel-file.
+SENTINEL_PATH = "/_oort/install-complete"
+
 # Control characters, which a client can put in its request line, go into the
 # logs escaped as \xNN so that they cannot act on the terminal of whoever reads
 # them. A backslash is doubled so that a request for the literal text \x1b does
@@ -58,13 +63,14 @@ LOG_CONTROL_CHARACTER_ESCAPES[ord("\\")] = "\\\\"
 #
 # CLASSES
 #
-# Serves static GET and HEAD only, and writes its access and error logs to the
-# files chosen on the command line. Anything that would write to the served
-# tree over HTTP is rejected.
+# Serves static GET and HEAD only, plus the install-complete sentinel endpoint,
+# and writes its access and error logs to the files chosen on the command line.
+# Anything that would write to the served tree over HTTP is rejected.
 class NetbootHandler(http.server.SimpleHTTPRequestHandler):
     server_version = "oorthttpd/1.0"
     accessLog = sys.stdout
     errorLog = sys.stderr
+    sentinelFile = None
 
     # Access and error lines go to the files picked on the command line (stdout
     # and stderr by default), one line per event and flushed as it is written.
@@ -75,6 +81,37 @@ class NetbootHandler(http.server.SimpleHTTPRequestHandler):
     def log_error(self, format, *args):
         self.errorLog.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), (format % args).translate(LOG_CONTROL_CHARACTER_ESCAPES)))
         self.errorLog.flush()
+
+    # True when the request is for the reserved install-complete path. Any query
+    # string the target appends is ignored.
+    def _isSentinelRequest(self):
+        return self.path.split("?", 1)[0] == SENTINEL_PATH
+
+    # A target has fetched the install-complete URL: create the --sentinel-file so
+    # the autoinstall controller learns the download is done, then answer with a
+    # bare 200. The side effect is the whole point; there is nothing to serve.
+    def _handleSentinel(self):
+        if self.sentinelFile is not None:
+            with open(self.sentinelFile, "w") as f:  # mere existence is the sentinel
+                f.write("install-complete\n")
+        body = b"ok\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self._isSentinelRequest():
+            return self._handleSentinel()
+        return super().do_GET()
+
+    def do_HEAD(self):
+        if self._isSentinelRequest():
+            return self._handleSentinel()
+        return super().do_HEAD()
+
+    # This is a read-only vending server, so refuse any writing method.
 
     def do_POST(self):
         self.send_error(405, "Method Not Allowed")
@@ -99,7 +136,7 @@ def dropPrivileges(username):
     os.environ["HOME"] = entry.pw_dir
 
 
-def serve(bindAddress, port, directory, username, accessLogPath=None, errorLogPath=None):
+def serve(bindAddress, port, directory, username, accessLogPath=None, errorLogPath=None, sentinelFile=None):
     directory = os.path.abspath(directory)
     if not os.path.isdir(directory):
         raise SystemExit("oorthttpd: %s is not a directory" % directory)
@@ -107,6 +144,7 @@ def serve(bindAddress, port, directory, username, accessLogPath=None, errorLogPa
     class Handler(NetbootHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=directory, **kwargs)
+    Handler.sentinelFile = sentinelFile
 
     # Bind while still privileged, then drop privileges before serving anything
     server = http.server.ThreadingHTTPServer((bindAddress, port), Handler, bind_and_activate=False)
@@ -142,8 +180,9 @@ def main(argv):
     parser.add_argument("--user", required=True, help="unprivileged user to serve as")
     parser.add_argument("--access-log", help="file to append access log lines to (default: stdout)")
     parser.add_argument("--error-log", help="file to append error log lines to (default: stderr)")
+    parser.add_argument("--sentinel-file", help="file to create when a target fetches %s (the install-complete signal)" % SENTINEL_PATH)
     args = parser.parse_args(argv)
-    serve(args.bind, args.port, args.directory, args.user, args.access_log, args.error_log)
+    serve(args.bind, args.port, args.directory, args.user, args.access_log, args.error_log, args.sentinel_file)
 
 
 if __name__ == "__main__":

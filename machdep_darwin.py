@@ -26,7 +26,6 @@ from __future__ import annotations
 # STANDARD LIBRARIES
 import os
 import re
-import signal
 import subprocess
 
 #
@@ -49,24 +48,49 @@ class Darwin:
         pass
 
 
-    def run_command(self, cmd: list, superuser = False):
-        exitCode = 0
+    def netboot_detach_command(self):
+        return list()  # no setsid(1) on macOS; the script still makes the servers ignore TSTP
 
-        from OortCommon import debug
 
-        debug("run_command(cmd = %r, superuser = %r)" % (cmd, superuser))
+    def netboot_interface_setup(self, interface, ip, prefix):
+        import ipaddress
+        netmask = str(ipaddress.IPv4Network("0.0.0.0/%s" % prefix, strict=False).netmask)
+        return {
+            'add': ['ifconfig', interface, 'inet', ip, 'netmask', netmask, 'alias'],
+            'up':  ['ifconfig', interface, 'up'],
+            'del': ['ifconfig', interface, 'inet', ip, '-alias'],
+        }
 
-        if superuser:
-            cmd.insert(0, 'sudo')
 
+    def netboot_interface_ipv4_addresses(self, interface):
+        # The IPv4 addresses currently on the interface, read from 'ifconfig <iface>'.
         try:
-            with subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=1, universal_newlines=True) as cmd:
-                for line in cmd.stdout:
-                    print(line, end='')
-        except KeyboardInterrupt:
-            cmd.send_signal(signal.SIGINT)
-    
-        return cmd.returncode
+            out = subprocess.run(['ifconfig', interface],
+                                 capture_output=True, encoding='utf-8', check=True).stdout
+        except Exception:
+            return list()
+        addresses = list()
+        for line in out.splitlines():
+            tokens = line.split()
+            if tokens and tokens[0] == 'inet':
+                addresses.append(tokens[1])
+        return addresses
+
+
+    def run_command(self, cmd: list, superuser = False, interactive = False):
+        from OortCommon import debug
+        from machdep import drain_stdout_until_exit, run_command_interactive
+
+        debug("run_command(cmd = %r, superuser = %r, interactive = %r)" % (cmd, superuser, interactive))
+
+        argv = list(cmd)
+        if superuser:
+            argv.insert(0, 'sudo')
+
+        if interactive:
+            return run_command_interactive(argv)
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, bufsize=1, universal_newlines=True)
+        return drain_stdout_until_exit(process)
 
 
     def mounted_removable_devices(self):
@@ -124,3 +148,23 @@ class Darwin:
             "-c", "User " + settings[ai.NETBOOT_USER],
             "-c", "DocumentRoot " + settings[ai.NETBOOT_FSROOT],
         ]
+
+
+    def netboot_uplink_interface(self):
+        try:
+            out = subprocess.run(['route', '-n', 'get', 'default'],
+                                 capture_output=True, encoding='utf-8', check=True).stdout
+        except Exception:
+            return None
+        for line in out.splitlines():
+            if 'interface:' in line:
+                return line.split(':', 1)[1].strip()
+        return None
+
+    def netboot_ip_forward_sysctl(self):
+        return 'net.inet.ip.forwarding'
+
+    def netboot_nat_commands(self, uplink, netbootInterface, subnet):
+        # Our macOS HTTP path uses Apache, which has no install-complete signal
+        # and pfctl NAT is not yet wired up
+        raise NotImplementedError("automatic NAT is not yet implemented for macOS hosts")

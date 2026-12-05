@@ -310,12 +310,26 @@ def generateHostInstallSiteFile(hostname, destRootPath):
         for entryHostname, entryIp in hosts.items(): # must not shadow 'hostname', which is used below
             etcHostsAppendFile.write("%s\t%s\n" % (str(entryIp), str(entryHostname)))
     
+    # Prepare the sentinel command that will be sent at the end of installation
+    # back to autoinstall.py to signal that the install is complete (matches
+    # oorthttpd's SENTINEL_PATH). install.site runs near the end of the install,
+    # with the network still up, so fetching this URL tells OORT that every set
+    # has been downloaded and it can switch from serving the installer to
+    # providing NAT. Without a netboot host there is nobody to tell. -w limits
+    # how long ftp waits for the connection (ftp(1)), so an unreachable host
+    # doesn't delay the install forever.
+    sentinelFetchCmd = "# No %s is configured, so there is no OORT host to contact" % CONFIG_KEY_NETBOOT_HOST_IP
+    if configValue(CONFIG_KEY_NETBOOT_HOST_IP) is not None:
+        sentinelUrl = "http://%s/_oort/install-complete" % configValue(CONFIG_KEY_NETBOOT_HOST_IP)
+        sentinelFetchCmd = 'ftp -V -w 10 -o /dev/null "%s" > /dev/null 2>&1 || true' % sentinelUrl
+
     # Create /install.site script
     print("Generating '%s'..." % INSTALL_SCRIPT_ABSPATH)
-    varSubs = { "$ETCHOSTS_APPEND_ABSPATH": ETCHOSTS_APPEND_ABSPATH,
-                "$ETCHOSTS_ABSPATH":        ETCHOSTS_ABSPATH,
-                "$ETCINSTALLURL_ABSPATH":   ETCINSTALLURL_ABSPATH,
-                "$ETCINSTALLURL":           hostOptionsValue(hostname, HOSTOPTIONS_KEY_INSTALLURL, ETCINSTALLURL_DEFAULT_URL)
+    varSubs = { "$ETCHOSTS_APPEND_ABSPATH":  ETCHOSTS_APPEND_ABSPATH,
+                "$ETCHOSTS_ABSPATH":         ETCHOSTS_ABSPATH,
+                "$ETCINSTALLURL_ABSPATH":    ETCINSTALLURL_ABSPATH,
+                "$ETCINSTALLURL":            hostOptionsValue(hostname, HOSTOPTIONS_KEY_INSTALLURL, ETCINSTALLURL_DEFAULT_URL),
+                "$AUTOINSTALL_SENTINEL_CMD": sentinelFetchCmd
               }
     installSiteScript = replaceVariablesInString(
 '''#!/bin/sh
@@ -329,6 +343,12 @@ fi
 # restore /etc/installurl, which would have been overwritten during
 # autoinstall to point to the temporary autoinstall server
 echo "$ETCINSTALLURL" > $ETCINSTALLURL_ABSPATH
+
+# tell the OORT host that installation is complete, so it can stop serving the
+# installer and bring up NAT for post-reboot internet access to download sets,
+# syspatch, etc. This is best-effort; the install must still succeed even if
+# the host is already gone or unreachable.
+$AUTOINSTALL_SENTINEL_CMD
 
 ''', varSubs)
     global gInstallSiteScriptAppend
