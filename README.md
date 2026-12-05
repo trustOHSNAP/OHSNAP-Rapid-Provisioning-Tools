@@ -107,6 +107,14 @@ Candidates are tried in sequential order against the mirror's `packages/<arch>/S
 #### Autoinstall
 
 When a target finishes installing, its `install.site` fetches a sentinel URL from the netboot host (only when `netboot-host-ip` is configured). On that signal, OORT stops vending the installer over HTTP, continues serving DHCP, begins forwarding DNS, and turns on NAT so the freshly installed target can reach the internet after it reboots. OORT masquerades through the host's default-route interface; set `netboot-uplink-interface` in your config to override it. NAT and the temporary netboot address are removed again when you stop the server. Automatic NAT is currently implemented for Linux hosts. On OpenBSD the handoff switches to DHCP and DNS and leaves NAT to you; on macOS, where Apache has no sentinel endpoint, there is no automatic handoff and the installer is served until you stop the server.
+
+#### install.site
+
+A domain's `install.site` listed in its manifest as `/_AUTOGEN_install.site` is appended to the `install.site` that OORT generates; one listed as `/install.site` (a script shipped in the site set) is kept too and runs last, after OORT's own steps, the completion signal and those snippets. A domain may list only one of the two. When several domains ship an `/install.site`, only the last copy in the inheritance chain (common -> realm -> role -> board -> host) is kept, as for any other file.
+
+A shipped `/install.site` must be an `sh` script: no `#!` line, `#!` with any path to `sh` (such as `#!/bin/sh`), or `sh` through `env` (such as `#!/usr/bin/env sh`). Without `env`, one word of options from `aCefhnuvx` (such as `-e`) at the very end of the `#!` line is carried over as a `set` line. Any other interpreter, `ksh` included, and any other `#!` options are refused at build time.
+
+The generated `install.site` is owned by `root:wheel` with mode `0755` unless a manifest says otherwise; OORT warns when that leaves it without an execute bit, because the installer then skips it.
  
 
 ## Host operating systems

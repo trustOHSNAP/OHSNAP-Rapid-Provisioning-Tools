@@ -213,6 +213,13 @@ def makeTarFile(sourceDir, destPath):
 def generateHostConfigurationForDomain(domain, hostdef, outputBaseDir):
     manifestPath = manifestPathForDomain(domain, hostdef)
     manifest = loadCSV(manifestPath)
+    # Both entries take this domain's install.site, so together they would add its text
+    # twice; the snippet is picked by file name, in any directory, as processAutogenFile does
+    manifestPaths = [override[MANIFEST_FIELD_PATH] for override in manifest]
+    appendPaths = [path for path in manifestPaths if os.path.basename(path) == AUTOGEN_FILENAME_SITE_INSTALL_APPEND]
+    if appendPaths and INSTALL_SCRIPT_ABSPATH in manifestPaths:
+        error("The %s manifest '%s' lists both '%s' and '%s', which both take its install.site, so its text would end up in the result twice; list only one of them." % (domain, manifestPath, appendPaths[0], INSTALL_SCRIPT_ABSPATH))
+
     duplicatePathPrevention = set()
     for override in manifest:
         absPath = override[MANIFEST_FIELD_PATH]
@@ -290,6 +297,47 @@ def generateArtifactFile(hostdef, destRootPath):
         artifactFile.write('\n')
 
 
+# Drop a leading '#!' line so one script's body can be appended after another's
+# without a stray shebang ending up in the middle of the combined script.
+def stripLeadingShebang(scriptText):
+    if scriptText.startswith("#!"):
+        newlineIndex = scriptText.find("\n")
+        return "" if newlineIndex == -1 else scriptText[newlineIndex + 1:]
+    return scriptText
+
+
+# True for a script with no '#!' line, or one whose '#!' line names sh (directly
+# or through env), whose body can therefore run as part of OORT's own /bin/sh
+# install.site. A ksh script is not one: ksh run as sh is in its strict Bourne
+# shell mode, in which '((...))' is not arithmetic.
+def isShellScript(scriptText):
+    if not scriptText.startswith("#!"):
+        return True
+    interpreter = scriptText[2:].split("\n", 1)[0].split()
+    if interpreter and os.path.basename(interpreter[0]) == "env":
+        interpreter = interpreter[1:]
+    return len(interpreter) > 0 and os.path.basename(interpreter[0]) == "sh"
+
+
+# The option letters on a shell script's '#!' line, such as "e" for '#!/bin/sh -e',
+# for a 'set' line in front of its body once the line itself is dropped; "" when
+# there are none. OpenBSD hands everything after the interpreter to it as one
+# argument, trailing blanks and a CR included, and sh reads option letters from
+# it as 'set' does, so one word of letters that mean the same either way
+# and ends the line carries over; anything else is refused.
+def shebangShellOptions(scriptText):
+    if not scriptText.startswith("#!"):
+        return ""
+    firstLine = scriptText.split("\n", 1)[0]
+    words = firstLine[2:].split()
+    if len(words) < 2 or (len(words) == 2 and os.path.basename(words[0]) == "env"):
+        return ""
+    optionsMatch = re.fullmatch(r'#![ \t]*\S+[ \t]+-([aCefhnuvx]*)', firstLine)
+    if optionsMatch is not None:
+        return optionsMatch.group(1)
+    error("The install.site shipped in the site package starts with '%s'. Only one word of options from 'aCefhnuvx' at the very end of its '#!' line, such as '#!/bin/sh -e', can be carried over into OORT's install.site (OpenBSD would pass a blank or CR after it to sh as part of the options); set any others with a 'set' line at the top of the script instead." % firstLine.replace("\r", "\\r"))
+
+
 # Tasks:
 # - append /etc/hosts
 def generateHostInstallSiteFile(hostname, destRootPath):
@@ -309,6 +357,8 @@ def generateHostInstallSiteFile(hostname, destRootPath):
     with open(destPath, 'w') as etcHostsAppendFile:
         for entryHostname, entryIp in hosts.items(): # must not shadow 'hostname', which is used below
             etcHostsAppendFile.write("%s\t%s\n" % (str(entryIp), str(entryHostname)))
+    # Always generated, so it needs a default ownership and mode (a manifest entry still takes precedence)
+    registerGeneratedPathPermissions(ETCHOSTS_APPEND_ABSPATH, 0o644)
     
     # Prepare the sentinel command that will be sent at the end of installation
     # back to autoinstall.py to signal that the install is complete (matches
@@ -353,7 +403,46 @@ $AUTOINSTALL_SENTINEL_CMD
 ''', varSubs)
     global gInstallSiteScriptAppend
     installSiteScript += gInstallSiteScriptAppend
+    
     destPath = os.path.join(destRootPath, INSTALL_SCRIPT_ABSPATH[1:])
+
+    # A site manifest may ship its own plain /install.site, which the domain pass
+    # above will already have copied to destPath. OpenBSD runs a single install.site,
+    # so instead of clobbering the operator's with ours, fold theirs in: our required
+    # steps (hosts, installurl, completion signal) run first, then their script, with
+    # its shebang dropped since ours leads. (The intended way to extend install.site
+    # is still a _AUTOGEN_install.site manifest entry with a sibling install.site
+    # snippet; this just keeps a hand-shipped one from being silently lost.)
+    if os.path.isfile(destPath):
+        with open(destPath, 'r') as existingInstallSiteFile:
+            existingInstallSiteText = existingInstallSiteFile.read()
+        # Its body is appended to our own /bin/sh script, so it has to be shell as
+        # well: a script for any other interpreter would be run, line by line, by sh.
+        if not isShellScript(existingInstallSiteText):
+            error("The install.site shipped in the site package starts with '%s'. Only an sh script can be folded into OORT's install.site, which runs as /bin/sh (a ksh script would run in ksh's sh mode); ship anything else under another name and run it from a _AUTOGEN_install.site snippet." % existingInstallSiteText.split("\n", 1)[0])
+        # Options on its '#!' line (e.g. '#!/bin/sh -e') still apply to its body. The
+        # line is read untranslated, as OpenBSD's exec reads it, so a CR in it stays
+        with open(destPath, 'r', newline='') as existingInstallSiteFile:
+            existingInstallSiteOptions = shebangShellOptions(existingInstallSiteFile.readline())
+        existingInstallSite = stripLeadingShebang(existingInstallSiteText)
+        if existingInstallSite.strip():
+            print("Preserving the install.site shipped in the site package...")
+            if not installSiteScript.endswith("\n"):
+                installSiteScript += "\n"
+            installSiteScript += "\n# --- install.site shipped in the site package ---\n"
+            if existingInstallSiteOptions:
+                installSiteScript += "set -%s\n" % existingInstallSiteOptions
+            installSiteScript += existingInstallSite
+            if not installSiteScript.endswith("\n"):
+                installSiteScript += "\n"
+
+    # install.site is always generated, so make sure it carries sane ownership and
+    # mode even when no manifest lists it (a manifest entry still takes precedence).
+    registerGeneratedPathPermissions(INSTALL_SCRIPT_ABSPATH, 0o755)
+    # The installer runs install.site only if it has an execute bit
+    if not gPermissionsMapping[INSTALL_SCRIPT_ABSPATH]['perm'] & 0o111:
+        warn("a manifest gives '%s' a mode without an execute bit, so the installer will not run it, and OORT's own install.site steps are skipped with it; give it a mode such as 0755." % INSTALL_SCRIPT_ABSPATH)
+
     debug("Write to '%s'" % (destPath))
     with open(destPath, 'w') as installSiteScriptFile:
         installSiteScriptFile.write(installSiteScript)
