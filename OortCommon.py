@@ -99,6 +99,8 @@ CONFIG_KEY_NETBOOT_INTERFACE =  "netboot-interface"
 CONFIG_KEY_NETBOOT_HOST_IP =    "netboot-host-ip"
 CONFIG_KEY_NETBOOT_TARGET_IP =  "netboot-target-ip"
 CONFIG_KEY_NETBOOT_TARGET_MAC = "netboot-target-mac"
+CONFIG_KEY_NETBOOT_PREFIX =     "netboot-prefix"   # subnet prefix length OORT assigns to the netboot interface (default 24)
+CONFIG_KEY_NETBOOT_UPLINK =     "netboot-uplink-interface"   # host's internet-facing interface for post-install NAT (default: auto-detect)
 
 ### Domains
 DOMAIN_COMMON =              "common"
@@ -154,6 +156,7 @@ NETBOOT_APACHE_CONFIG_FILENAME = "apache.conf"
 NETBOOT_APACHE_PID_FILENAME = "apache.pid"
 NETBOOT_APACHE_ACCESS_LOG_FILENAME = "apache_access.log"
 NETBOOT_APACHE_ERROR_LOG_FILENAME = "apache_error.log"
+NETBOOT_SENTINEL_FILENAME =    "install-complete-%s.sentinel"  # %s: a per-session token, so a leftover sentinel from an earlier install is never mistaken for this session's
 
 SHA256_READ_CHUNK_SIZE =     1024 * 1024 # read a file in chunks of 1MB when computing SHA256 hash
 

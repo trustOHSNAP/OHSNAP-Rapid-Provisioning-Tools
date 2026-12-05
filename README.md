@@ -31,9 +31,9 @@ OORT provides tools to perform the following tasks:
 - Python 3.9.10 or newer (standard library only)
 - (optional) [PycURL](https://pypi.org/project/pycurl/) 7.45 or newer for improved download handling
 - A host system running a supported OS:
-    - macOS (tested on Catalina)
+    - macOS (tested on versions 10.15 - 26)
     - OpenBSD (tested on 7.1)
-    - Linux (any distribution with util-linux and `sudo`; the `dnsmasq` package is needed for `autoinstall`)
+    - Linux (any distribution with util-linux and `sudo`; `autoinstall` also needs the `dnsmasq` package, `ip` from iproute2 and, for automatic NAT, `iptables`)
 - A supported release of OpenBSD you intend to install on your target(s) (does not need to be installed yet) - tested on 7.0-8.0
 
 
@@ -66,6 +66,8 @@ Each of the four tools can be used on its own. The `flashInstall` and `autoinsta
 
 MORE INSTRUCTIONS GO HERE
 
+
+## Detailed Operation
 
 #### OpenBSD versions
 
@@ -102,6 +104,10 @@ Boards whose `BOOTLOADER_BOARD_NAME` in `BOARDMAP.csv` is non-empty get their U-
 
 Candidates are tried in sequential order against the mirror's `packages/<arch>/SHA256` listing and the first package present is used; `files` are taken from `share/u-boot/<BOOTLOADER_BOARD_NAME>/` inside it. A board's `_FLASHOPTIONS.json` entry for a file replaces that file's `ddOptions` as a whole, so an entry for a bootloader image must repeat its `seek`; without it the image is flashed to the start of the card, and mastering prints a `WARNING:` line.
 
+#### Autoinstall
+
+When a target finishes installing, its `install.site` fetches a sentinel URL from the netboot host (only when `netboot-host-ip` is configured). On that signal, OORT stops vending the installer over HTTP, continues serving DHCP, begins forwarding DNS, and turns on NAT so the freshly installed target can reach the internet after it reboots. OORT masquerades through the host's default-route interface; set `netboot-uplink-interface` in your config to override it. NAT and the temporary netboot address are removed again when you stop the server. Automatic NAT is currently implemented for Linux hosts. On OpenBSD the handoff switches to DHCP and DNS and leaves NAT to you; on macOS, where Apache has no sentinel endpoint, there is no automatic handoff and the installer is served until you stop the server.
+ 
 
 ## Host operating systems
 
